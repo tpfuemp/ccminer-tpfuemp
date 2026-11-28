@@ -38,14 +38,12 @@ __global__ void xhash_search_kernel(volatile xhash_search_results *g_output, uin
 	}
 }
 
-/* DAG generation: each thread builds one 64-byte half of a 128-byte item,
- * four threads (a CUDA warp group) cooperate on the parent folding via shuffles.
+/* DAG generation: each thread builds one 64-byte half of a 128-byte item; four
+ * threads fold parents via full-warp shuffles, so lanes past the end only skip the store.
  */
 __global__ void xhash_calculate_dag_item(uint32_t start)
 {
 	uint32_t const node_index = start + blockIdx.x * blockDim.x + threadIdx.x;
-	if (((node_index >> 1) & (~1)) >= d_dag_size)
-		return;
 
 	union {
 		hash128_t dag_node;
@@ -76,8 +74,6 @@ __global__ void xhash_calculate_dag_item(uint32_t start)
 	}
 	SHA3_512(dag_node_mem);
 
-	// Threads exit above in groups of 4; the last group may cover nodes past
-	// the end of the dataset (the guard at the top rounds down by two items).
 	if (node_index >= 2 * d_dag_size)
 		return;
 

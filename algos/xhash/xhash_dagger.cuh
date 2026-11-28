@@ -8,9 +8,8 @@
 // Hashes each group of THREADS_PER_HASH lanes computes at once
 #define _PARALLEL_HASH 4
 
-// Development builds (-DHASHWARP_COMPUTE_BENCH=ON) confine DAG reads to 32 MB, which stays
-// in L2: memory stops being the bottleneck and the hashrate measures the kernel's compute
-// efficiency, as on compute bound GPUs. The hashes are wrong: never use it to mine.
+// -DXHASH_COMPUTE_BENCH confines DAG reads to 32 MB to time the kernel with less DRAM traffic
+// (still beyond L2 on small-L2 GPUs). The hashes are wrong: never use it to mine.
 #ifdef XHASH_COMPUTE_BENCH
 #define DAG_ACCESS_ITEMS (d_dag_size < 262144u ? d_dag_size : 262144u)
 #else

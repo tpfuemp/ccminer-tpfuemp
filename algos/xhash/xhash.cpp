@@ -54,8 +54,9 @@ extern "C" int scanhash_xhash(int thr_id, struct work *work, uint32_t max_nonce,
 			work->kawpow_header[i] = (unsigned char)(i + 1);
 			work->kawpow_seed[i] = 0;
 		}
+		// 2^-24: about one CPU-verified candidate per 16 batches, so the verify cost stays out of the rate
 		memset(work->kawpow_target, 0, 32);
-		work->kawpow_target[0] = 0xff; // easy target for --benchmark
+		work->kawpow_target[2] = 0x01;
 		work->xhash_prefix = 0;
 		work->xhash_prefix_len = 0;
 	}
@@ -69,7 +70,9 @@ extern "C" int scanhash_xhash(int thr_id, struct work *work, uint32_t max_nonce,
 		return 0;
 	}
 
-	const uint32_t throughput = cuda_default_throughput(thr_id, 1U << 20);
+	// whole search blocks, so the cursor advances by exactly what the grid scans
+	const uint32_t throughput = (cuda_default_throughput(thr_id, 1U << 20) + XHASH_SEARCH_THREADS - 1)
+		& ~(XHASH_SEARCH_THREADS - 1);
 	const int epoch = xhash_epoch_for_work(work);
 	if (epoch < 0) {
 		gpulog(LOG_ERR, thr_id, "XHash: could not determine epoch from seed/height");
@@ -78,6 +81,13 @@ extern "C" int scanhash_xhash(int thr_id, struct work *work, uint32_t max_nonce,
 	}
 
 	if (!s_init[thr_id]) {
+		// DAG pointer, header and target are per-device constants: a second thread would overwrite them
+		if (gpu_threads > 1) {
+			gpulog(LOG_ERR, thr_id, "XHash: one CPU thread per GPU only (got %d per GPU, check -t)", gpu_threads);
+			proper_exit(EXIT_CODE_SW_INIT_ERROR);
+			*hashes_done = 0;
+			return 0;	// proper_exit() returns for every caller but the first
+		}
 		cudaSetDevice(dev_id);
 		if (opt_cudaschedule == -1 && gpu_threads == 1) {
 			cudaDeviceReset();

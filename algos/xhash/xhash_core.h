@@ -8,6 +8,9 @@
 
 #include <stdint.h>
 
+/* Search launches use whole blocks of this many threads (one nonce each). */
+#define XHASH_SEARCH_THREADS 256u
+
 #ifdef __cplusplus
 extern "C" {
 #endif

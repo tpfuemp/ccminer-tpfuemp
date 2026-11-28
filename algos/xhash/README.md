@@ -43,6 +43,11 @@ against the CPU reference on the live DAG (the epoch-0 known-answer vector
 from the reference test suite was also used to validate the port). Both search
 variants below are checked, and a mismatch stops the miner.
 
+Run one CPU thread per GPU (`-t` at most the GPU count): the DAG pointer,
+header and target live in per-device constants, so the miner refuses more.
+`--benchmark` hashes a synthetic epoch-0 job at a 2^-24 target (about one
+CPU-verified candidate per 16 batches), so its rate matches mining.
+
 ## Kernel selection
 
 `xhash_dagger.cuh` has two search variants: `standard` issues one DAG address

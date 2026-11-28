@@ -23,7 +23,7 @@ namespace
 {
 constexpr uint32_t DAG_BLOCKS = 1024;
 constexpr uint32_t DAG_THREADS = 128;
-constexpr uint32_t SEARCH_THREADS = 256;
+constexpr uint32_t SEARCH_THREADS = XHASH_SEARCH_THREADS;
 
 struct core_state
 {
