@@ -82,6 +82,7 @@ Select with `-a <name>`. Common aliases are shown in parentheses.
 | `hmq1725` (`hmq17`) | HMQ1725 (Doubloons / Espers) |
 | `homescrypt` | HomeScrypt v1.2 (Lumenite) |
 | `hoohash` (`hoohashv110`, `pepepow`) | HoohashV110 (PEPEPOW) |
+| `hoosat` (`htn`) | HoohashV110 (Hoosat Network, htn-stratum-bridge pools) |
 | `hsr` (`hshare`) | HShare / HSR (X13 + SM3) |
 | `jackpot` | JHA v8 |
 | `jha` | JHA |

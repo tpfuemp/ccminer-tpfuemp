@@ -54,7 +54,7 @@ ccminer_SOURCES	= compat/elist.h miner.h compat.h \
 			  algos/progpow_multi/ppmulti_core.cpp \
 			  algos/progpow_multi/ppmulti_bridge.cpp \
 			  algos/hoohash/cuda_hoohashv110.cu algos/hoohash/hoohash.cu \
-			  algos/hoohash/hoohash_device.cuh \
+			  algos/hoohash/hoohash_device.cuh algos/hoohash/hoosat_ref.h \
 			  algos/evohash/evohash.cu \
 			  algos/ghostrider/ghostrider.cu \
 			  algos/mike/mike.cu algos/mike/mike_hash.cpp \

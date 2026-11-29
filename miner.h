@@ -394,6 +394,8 @@ extern int scanhash_kawpow(int thr_id, struct work* work, uint32_t max_nonce, un
 extern void free_kawpow(int thr_id);
 extern int scanhash_xhash(int thr_id, struct work* work, uint32_t max_nonce, unsigned long *hashes_done);
 extern void free_xhash(int thr_id);
+extern int scanhash_hoosat(int thr_id, struct work* work, uint32_t max_nonce, unsigned long *hashes_done);
+extern void free_hoosat(int thr_id);
 extern int scanhash_meowpow(int thr_id, struct work* work, uint32_t max_nonce, unsigned long *hashes_done);
 extern void free_meowpow(int thr_id);
 extern int scanhash_evrprogpow(int thr_id, struct work* work, uint32_t max_nonce, unsigned long *hashes_done);
@@ -762,6 +764,7 @@ bool work_check_second_nonce(int thr_id, struct work *work, uint32_t *vhash);
 void diff_to_target(uint32_t* target, double diff);
 void work_set_target(struct work* work, double diff);
 double target_to_diff(uint32_t* target);
+void hoosat_diff_to_target(uint32_t *target, double diff);
 extern void get_currentalgo(char* buf, int sz);
 
 // bignum
@@ -852,6 +855,8 @@ struct stratum_job {
 	bool          pearl_job;
 	unsigned char pearl_header[76];
 	char          pearl_target[65];
+	// Hoosat (HTN): pre-PoW hash in kawpow_header, plus the header timestamp (ms)
+	int64_t       hoosat_ts;
 };
 
 struct stratum_ctx {
@@ -978,6 +983,11 @@ struct work {
 	unsigned char kawpow_seed[32];    // epoch seed_hash (from notify)
 	uint64_t      xhash_prefix;       // top-aligned extranonce bits
 	uint8_t       xhash_prefix_len;   // extranonce length in bytes
+
+	// Hoosat (HTN), see algos/hoohash/: pre-PoW hash in kawpow_header, the found nonce in
+	// kawpow_nonce and its PoW hash bytes in kawpow_mix (4th submit param), extranonce in
+	// xhash_prefix; the header timestamp (ms) here
+	int64_t       hoosat_ts;
 };
 
 #define POK_BOOL_MASK 0x00008000

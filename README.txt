@@ -70,6 +70,7 @@ its command line interface and options.
                           hmq1725 / hmq17     HMQ1725 (Doubloons / Espers)
                           homescrypt          HomeScrypt v1.2 (Lumenite)
                           hoohash / pepepow   HoohashV110 (PEPEPOW)
+                          hoosat / htn        HoohashV110 (Hoosat Network)
                           hsr / hshare        HShare / HSR (X13 + SM3)
                           jackpot             JHA v8
                           jha                 JHA
