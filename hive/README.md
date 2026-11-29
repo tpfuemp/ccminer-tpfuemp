@@ -12,7 +12,7 @@ stock custom-miner variables (`CUSTOM_URL`, `CUSTOM_ALGO`, `CUSTOM_TEMPLATE`,
 | `h-config.sh` | Writes `CUSTOM_CONFIG_FILENAME` from the wallet/rig settings. |
 | `h-run.sh` | Starts `./ccminer -b 127.0.0.1:$MINER_API_PORT <config>`. |
 | `h-stats.sh` | Publishes `$khs` and `$stats` JSON for the HiveOS agent. |
-| `package.sh` | Creates `ccminer-tpfuemp-<version>.tar.gz` for installation. |
+| `package.sh` | Creates `ccminer-tpfuemp-<version>.tar.gz` (miner, scripts, `libgomp.so.1`). |
 
 The `.sh` files are executable in git; HiveOS requires that.
 
@@ -26,12 +26,23 @@ On a Linux machine with the CUDA 11.8 toolkit:
 ```
 
 The archive `ccminer-tpfuemp-<version>.tar.gz` lands in the source directory;
-the version is the one in `configure.ac`. Copy it to the rig (for example with
+the version is the one in `configure.ac`, with any `-` turned into `_`
+(`2026.10-p1` -> `2026.10_p1`). Copy it to the rig (for example with
 `hive-shell` or scp), or put it on a web server and install it with:
 
 ```bash
 custom-get https://example.org/ccminer-tpfuemp-<version>.tar.gz
 ```
+
+`custom-get` takes the last `-` field of the file name as the version and
+installs the archive's single root folder as `/hive/miners/custom/ccminer-tpfuemp`;
+do not rename the archive. It keeps a copy in `/hive/miners/custom/downloads/`,
+so reinstalling a changed archive of the same version needs `custom-get -f`.
+
+The archive also contains `libgomp.so.1` (Ubuntu 18.04 gcc-8 build, LGPL with
+the GCC Runtime Library Exception); `h-run.sh` puts the miner directory first in
+`LD_LIBRARY_PATH`, so images without the OpenMP runtime still start the miner.
+`package.sh` downloads it once into `hive/` and checks its SHA-256.
 
 Then select **Custom** as the miner in the Flight Sheet, choose
 `ccminer-tpfuemp` and fill in:

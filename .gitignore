@@ -6,6 +6,10 @@ ccminer
 # ccminer/ dir name collision with the Windows MSBuild IntDir)
 build-linux/
 
+# HiveOS archives and the libgomp cached by hive/package.sh
+ccminer-tpfuemp-*.tar.gz
+hive/libgomp.so.1
+
 autom4te.cache
 .deps
 
