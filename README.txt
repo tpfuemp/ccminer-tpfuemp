@@ -1,5 +1,5 @@
 
-ccminer-tpfuemp 2026.11.1   "Hoohash up to 2.9x; equihash 144/5 and 192/7 +16-38%; share-handling fixes"
+ccminer-tpfuemp 2026.11.2   "New: nebhash, xhash, hoosat (HTN); TLS stratum; HiveOS package"
 ---------------------------------------------------------------
 
 Donation addresses and contributor credits are in CREDITS.txt.
@@ -334,7 +334,31 @@ Toolkit, use the upstream project instead -- it retains that wider hardware and
 toolkit range: https://github.com/tpruvot/ccminer
 
 >>> RELEASE HISTORY <<<
-  Nov. 23rd 2026 ccminer-tpfuemp 2026.11.1
+  Nov. 29th 2026 ccminer-tpfuemp 2026.11.2
+
+                  New algorithms
+                    nebhash          NEB (alias neb), neb-pool/1 stratum,
+                                     dataset via --neb-dataset; GTX 1080 Ti
+                                     ~30 MH/s (slot 0) / ~200 MH/s (slot 1)
+                    xhash            Parallax XHash (Ethash-style DAG);
+                                     RTX 3060 ~40 MH/s, GTX 1080 Ti ~32 MH/s
+                    hoosat           Hoosat Network HoohashV110 (alias htn),
+                                     htn-stratum-bridge pools; RTX 3060
+                                     ~1.32 MH/s, GTX 1080 Ti ~2.35 MH/s
+
+                  New features
+                    stratum+ssl:// and stratum+tcps:// open a real TLS
+                    session (--cert for a CA file); client.reconnect keeps
+                    the scheme
+                    HiveOS custom-miner package refreshed (config, stats,
+                    packaging script)
+
+                  Fixes
+                    rinhash    a valid nonce below the reported one in the
+                               same launch was lost
+                    stratum    an unknown notification before the authorize
+                               answer failed the login; reject reasons sent
+                               as {"message": ...} are printed
 
                   Speed
                     hoohash    RTX 3060 ~464 -> ~1350 kH/s, GTX 1080 Ti
