@@ -135,7 +135,7 @@ Select with `-a <name>`. Common aliases are shown in parentheses.
 | `vanilla` | Blake256-8 (VNL) |
 | `veltor` (`thorsriddle`) | Veltor (Thorsriddle + Streebog) |
 | `verthash` | Verthash (Vertcoin) |
-| `verus` (`verushash`) | VerusHash 2.2 (Verus, PBaaS) |
+| `verus` (`verushash`) | VerusHash 2.2 / 2.3 (Verus, PBaaS) |
 | `whirlcoin` | Old Whirlcoin (Whirlpool) |
 | `whirlpool` (`whirl`) | Whirlpool |
 | `whirlpoolx` | WhirlpoolX |

@@ -382,7 +382,7 @@ Options:\n\
 			vanilla		Blake256-8 (VNL)\n\
 			veltor		Thorsriddle streebog\n\
 			verthash	Verthash (Vertcoin)\n\
-			verus		VerusHash 2.2 (Verus, PBaaS), alias verushash\n\
+			verus		VerusHash 2.2/2.3 (Verus, PBaaS), alias verushash\n\
 			whirlcoin	Old Whirlcoin (Whirlpool algo)\n\
 			whirlpool	Whirlpool algo\n\
 			whirlpoolx	WhirlpoolX\n\
