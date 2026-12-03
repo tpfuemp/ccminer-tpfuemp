@@ -167,9 +167,13 @@ __device__ __forceinline__ vl vp_clmul_x10(vl x)
 	for (int t = 0; t < 8; t++) {
 #if defined(VW_CLMUL_MASK)
 		w ^= (uint32_t)(X >> (7 - t)) & (0u - ((mb >> t) & 1));
-#else
-		/* predicated xor, cheaper than building a mask */
+#elif defined(VW_CLMUL_IF)
 		if (mb & (1u << t)) w ^= (uint32_t)(X >> (7 - t));
+#else
+		/* predicated xor in PTX: written as a plain if, the compiler builds a
+		 * sign mask per bit instead (two more instructions) */
+		asm("{\n\t.reg .pred p;\n\tsetp.ne.u32 p, %2, 0;\n\t@p xor.b32 %0, %0, %1;\n\t}"
+		    : "+r"(w) : "r"((uint32_t)(X >> (7 - t))), "r"(mb & (1u << t)));
 #endif
 	}
 	w ^= __shfl_xor_sync(VW_FULL, w, 4);

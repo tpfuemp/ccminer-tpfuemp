@@ -427,7 +427,7 @@ VP_HD void vp_aes2_mix2(vp128 &s0, vp128 &s1, const KEY *o, uint32_t base,
 VP_TPL
 template <bool V23 = false, class KEY>
 VP_HD uint64_t vp_clhash(KEY *o, const uint32_t cb[16], const uint32_t *T0,
-                         vp_stats *st)
+                         vp_stats *st, const typename KEY::V *cqj = 0)
 {
 	typedef typename KEY::V V;
 	const V *tag = 0;
@@ -439,9 +439,10 @@ VP_HD uint64_t vp_clhash(KEY *o, const uint32_t cb[16], const uint32_t *T0,
 	const V x03 = vp_xor(pc0, b3), x12 = vp_xor(pc1, b2);
 
 	/* cases 4, 8 and 0xc (odd) multiply an unchanged pbuf entry by itself:
-	 * those 4 products are computed once per hash */
-	const V cq0 = vp_clmul_x10(pc0), cq1 = vp_clmul_x10(pc1),
-	        cq2 = vp_clmul_x10(b2),  cq3 = vp_clmul_x10(b3);
+	 * those 4 products are computed once per hash. Only b2 carries the nonce,
+	 * so cq1 and cq3 may come per job in cqj (cqj[0] = cq1, cqj[1] = cq3). */
+	const V cq0 = vp_clmul_x10(pc0), cq2 = vp_clmul_x10(b2);
+	const V cq1 = cqj ? cqj[0] : vp_clmul_x10(pc1), cq3 = cqj ? cqj[1] : vp_clmul_x10(b3);
 #define VP_CQ(k) VP_SEL4(k, cq0, cq1, cq2, cq3)
 
 	V acc = o->rd(VP_KEY_MASK + 2, st);    /* slot 513 */

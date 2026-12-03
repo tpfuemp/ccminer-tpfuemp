@@ -74,7 +74,7 @@ static void vr_shape(int dev, int *tpb, int *blocks, size_t *smem)
 /* job: curBuf as 16 little-endian words, half[64] (VerusHashHalf output) with
  * the 11 job-constant nonce bytes over bytes 32..42; the counter bytes 43..46
  * are zero and filled in per nonce */
-struct vr_job { uint32_t cb[16]; };
+struct vr_job { uint32_t cb[16]; uint32_t cq[8]; };   /* cq: clmul of pbuf 1 and 3 */
 
 /* curBuf for counter n. volatile, so the reload after clhash is not merged
  * with the first load. */
@@ -124,7 +124,10 @@ verus_gpu_hash(const uint32_t *gK, const uint32_t *gT0, const vr_job *job,
 		uint32_t cb[16];
 		uint8_t out[32];
 		vr_load_cb(cb, job, n);
-		const uint64_t inter = vp_clhash<V23>(&o, cb, sT, (vp_stats *) 0);
+		vl cq[2];
+		cq[0] = vl_make(__ldg(job->cq + vw_q()));
+		cq[1] = vl_make(__ldg(job->cq + 4 + vw_q()));
+		const uint64_t inter = vp_clhash<V23>(&o, cb, sT, (vp_stats *) 0, cq);
 		vr_load_cb(cb, job, n);        /* reloaded: no registers held across clhash */
 		vp_hash_tail(out, 0, cb, inter, &o, sT, (vp_stats *) 0);
 		if (vw_lane() == 0) {
@@ -177,6 +180,11 @@ static bool vr_set_base(int dev, const uint8_t half[64], const uint8_t base[11])
 	memcpy(b + 32, base, 11);
 	memset(b + 43, 0, 4);
 	for (int k = 0; k < 16; k++) j.cb[k] = vr_le32(b + 4 * k);
+	/* pbuf 1 = b1 ^ b3 and pbuf 3 = b3 do not depend on the nonce (in b2) */
+	const vp128 b3 = vp_loadw(j.cb + 12);
+	const vp128 cq1 = vp_clmul_x10(vp_xor(vp_loadw(j.cb + 4), b3)), cq3 = vp_clmul_x10(b3);
+	memcpy(j.cq, cq1.w, 16);
+	memcpy(j.cq + 4, cq3.w, 16);
 	return cudaMemcpy(d_job[dev], &j, sizeof j, cudaMemcpyHostToDevice) == cudaSuccess;
 }
 
@@ -201,10 +209,9 @@ static bool vr_launch(int dev, bool v23, uint32_t first, uint32_t count, uint32_
 	return cudaGetLastError() == cudaSuccess;
 }
 
-static uint64_t s_rng;
-static uint64_t vr_splitmix(void)
+static uint64_t vr_splitmix(uint64_t *s)
 {
-	uint64_t z = (s_rng += 0x9e3779b97f4a7c15ULL);
+	uint64_t z = (*s += 0x9e3779b97f4a7c15ULL);
 	z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
 	z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
 	return z ^ (z >> 31);
@@ -271,7 +278,8 @@ static bool vr_vector(int dev, vr_host *t, const uint8_t *pre, const uint8_t wan
  * Block 4174000 runs only one of the 8 mixer cases, hence legs 3 and 4. */
 static void verus_device_selftest(int thr_id, int dev)
 {
-	static vr_host t;      /* this function's own state */
+	static vr_host t_dev[MAX_GPUS];   /* per GPU: the GPU threads initialise concurrently */
+	vr_host &t = t_dev[dev];
 	uint8_t pre[VR_PREIMAGE], base[11];
 	bool ran, neg_ok = false, rnd_ok[2] = { false, false };
 	bool host_ok[3] = { false, false, false }, dev_ok[3] = { false, false, false };
@@ -299,9 +307,9 @@ static void verus_device_selftest(int thr_id, int dev)
 	ran = ran && vr_vector(dev, &t, pre, verus_kat_order_hash, &host_ok[2], &dev_ok[2], NULL);
 
 	/* leg 4: reaches every mixer case */
-	s_rng = 0x2545f4914f6cdd1dULL;
+	uint64_t rng = 0x2545f4914f6cdd1dULL;
 	for (int i = 0; i < VR_PREIMAGE; i += 8) {
-		const uint64_t z = vr_splitmix();
+		const uint64_t z = vr_splitmix(&rng);
 		memcpy(pre + i, &z, VR_PREIMAGE - i < 8 ? VR_PREIMAGE - i : 8);
 	}
 	pre[140] = 0xfd; pre[141] = 0x40; pre[142] = 0x05;
