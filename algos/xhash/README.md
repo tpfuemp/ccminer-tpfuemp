@@ -34,7 +34,9 @@ finished hash; ccminer does not re-derive it.
 * `xhash_core.cpp` - epoch/DAG lifecycle, GPU batch orchestration and host
   re-verification.
 * `xhash.cpp` - ccminer bridge (`scanhash_xhash` / `free_xhash`), nonce
-  allocation and share bookkeeping.
+  allocation and share bookkeeping. The nonce bits below the pool's extranonce
+  prefix are split evenly over the GPUs; a GPU that has scanned its part waits
+  for the next job.
 
 Every GPU candidate is recomputed with the canonical CPU verifier before
 submission: a kernel bug can only cause a local reject, never an invalid

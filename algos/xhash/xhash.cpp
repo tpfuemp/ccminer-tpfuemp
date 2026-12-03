@@ -17,13 +17,23 @@
 
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 static void   *s_core[MAX_GPUS]   = { 0 };
 static bool    s_init[MAX_GPUS]   = { 0 };
 static bool    s_selftested[MAX_GPUS] = { 0 };
-static uint64_t s_cursor[MAX_GPUS] = { 0 };
-static uint32_t s_sig[MAX_GPUS]    = { 0 };
-static bool    s_sig_set[MAX_GPUS] = { 0 };
+// this thread's share of the nonce suffix space, inclusive [cursor, last]
+struct nonce_range
+{
+	uint32_t sig;
+	bool     set;
+	bool     exhausted;
+	uint64_t cursor;
+	uint64_t last;
+};
+static nonce_range s_range[MAX_GPUS];
 static int     s_epoch[MAX_GPUS]   = { -1 };
 static bool    s_nojob_logged[MAX_GPUS] = { 0 };
 
@@ -149,30 +159,48 @@ extern "C" int scanhash_xhash(int thr_id, struct work *work, uint32_t max_nonce,
 	sig ^= (uint32_t)epoch; sig *= 16777619u;
 	sig ^= (uint32_t)work->xhash_prefix; sig *= 16777619u;
 	const unsigned plen = work->xhash_prefix_len;
+	sig ^= plen; sig *= 16777619u;
 	if (plen >= 8) {
 		gpulog(LOG_ERR, thr_id, "XHash: extranonce prefix consumes the whole nonce");
 		*hashes_done = 0;
 		return 0;
 	}
-	if (!s_sig_set[thr_id] || sig != s_sig[thr_id]) {
-		s_sig[thr_id] = sig;
-		s_sig_set[thr_id] = true;
-		// disjoint per-GPU sub-ranges: the GPU index in the top byte of the bits the
-		// extranonce prefix leaves (a fixed << 40 collapses to 0 once the prefix is >= 3 bytes)
-		const unsigned bits = 64 - 8 * plen;
-		s_cursor[thr_id] = bits > 8 ? (uint64_t)thr_id << (bits - 8) : 0;
+	nonce_range &r = s_range[thr_id];
+	if (!r.set || sig != r.sig) {
+		r.sig = sig;
+		r.set = true;
+		// split the suffix space [0, mask] evenly over the miner threads (one per GPU);
+		// the first `extra` threads get one nonce more. mask + 1 would overflow at plen 0.
+		const uint64_t mask = UINT64_MAX >> (8 * plen);
+		const uint64_t n = (uint64_t)opt_n_threads, t = (uint64_t)thr_id;
+		const uint64_t per = mask / n, extra = mask % n + 1;
+		r.cursor = t * per + (t < extra ? t : extra);
+		r.exhausted = per == 0 && t >= extra;
+		r.last = r.cursor + per - (t >= extra ? 1 : 0);
 	}
-	const uint64_t mask = (~0ULL) >> (8 * plen);
-	uint64_t cursor = s_cursor[thr_id] & mask;
-	uint64_t start_nonce = work->xhash_prefix | cursor;
+	if (r.exhausted) {
+		// range done: no other nonces are ours, wait for the next job
+		*hashes_done = 0;
+		usleep(10000);
+		return 0;
+	}
+
+	const uint64_t left = r.last - r.cursor;	// nonces left - 1
+	const uint32_t batch = left < throughput ? (uint32_t)(left + 1) : throughput;
+	const uint64_t start_nonce = work->xhash_prefix | r.cursor;
 
 	uint64_t found_nonce = 0;
 	unsigned char mix[32], final[32];
 	int rc = xhash_core_search(s_core[thr_id], work->kawpow_header, start_nonce,
-		work->kawpow_target, throughput, &found_nonce, mix, final);
+		work->kawpow_target, batch, &found_nonce, mix, final);
 
-	*hashes_done = throughput;
-	s_cursor[thr_id] = (cursor + throughput) & mask;
+	*hashes_done = batch;
+	if (left == (uint64_t)batch - 1) {
+		r.exhausted = true;
+		if (opt_debug)
+			gpulog(LOG_DEBUG, thr_id, "XHash: nonce range done, waiting for a new job");
+	} else
+		r.cursor += batch;
 
 	if (rc == 1) {
 		work->kawpow_nonce = found_nonce;
@@ -199,7 +227,7 @@ extern "C" void free_xhash(int thr_id)
 {
 	if (!s_init[thr_id]) return;
 	if (s_core[thr_id]) { xhash_core_destroy(s_core[thr_id]); s_core[thr_id] = NULL; }
-	s_sig_set[thr_id] = false;
+	s_range[thr_id].set = false;
 	s_selftested[thr_id] = false;
 	s_epoch[thr_id] = -1;
 	s_init[thr_id] = false;

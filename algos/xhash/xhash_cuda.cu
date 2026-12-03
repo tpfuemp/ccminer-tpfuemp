@@ -17,13 +17,15 @@
 		(dst)[xhash_i] = (src)[xhash_i]
 
 template <bool DedupOffsets>
-__global__ void xhash_search_kernel(volatile xhash_search_results *g_output, uint64_t start_nonce)
+__global__ void xhash_search_kernel(volatile xhash_search_results *g_output, uint64_t start_nonce,
+	uint32_t count)
 {
 	uint32_t const gid = blockIdx.x * blockDim.x + threadIdx.x;
 	uint2 mix[4];
 
-	// compute_hash() returns true when the hash misses the target.
-	if (compute_hash<DedupOffsets>(start_nonce + gid, mix))
+	// compute_hash() returns true when the hash misses the target. Lanes past
+	// count still hash (the warp shuffles need every lane) but report nothing.
+	if (compute_hash<DedupOffsets>(start_nonce + (gid < count ? gid : 0), mix) || gid >= count)
 		return;
 
 	uint32_t index = atomicInc((uint32_t *)&g_output->count, 0xffffffff);
@@ -126,14 +128,15 @@ extern "C" void xhash_cuda_generate_dag(uint64_t dag_bytes, uint32_t blocks, uin
 	}
 }
 
-extern "C" void xhash_cuda_search(uint32_t grid, uint32_t block, xhash_search_results *output,
+extern "C" void xhash_cuda_search(uint32_t count, uint32_t block, xhash_search_results *output,
 	uint64_t start_nonce, unsigned kernel)
 {
+	const uint32_t grid = (count + block - 1) / block;
 	output->count = 0;
 	if (kernel == 1)
-		xhash_search_kernel<true><<<grid, block>>>((volatile xhash_search_results *)output, start_nonce);
+		xhash_search_kernel<true><<<grid, block>>>((volatile xhash_search_results *)output, start_nonce, count);
 	else
-		xhash_search_kernel<false><<<grid, block>>>((volatile xhash_search_results *)output, start_nonce);
+		xhash_search_kernel<false><<<grid, block>>>((volatile xhash_search_results *)output, start_nonce, count);
 	CHECK_CUDA(cudaPeekAtLastError());
 	CHECK_CUDA(cudaDeviceSynchronize());
 }

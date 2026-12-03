@@ -32,7 +32,8 @@ void xhash_cuda_set_constants(void *dag, uint32_t dag_items, void *light, uint32
 void xhash_cuda_set_header(const unsigned char header[32]);
 void xhash_cuda_set_target(uint64_t target);
 void xhash_cuda_generate_dag(uint64_t dag_bytes, uint32_t blocks, uint32_t threads);
-void xhash_cuda_search(uint32_t grid, uint32_t block, xhash_search_results *output,
+/* hashes nonces start_nonce .. start_nonce + count - 1 */
+void xhash_cuda_search(uint32_t count, uint32_t block, xhash_search_results *output,
 	uint64_t start_nonce, unsigned kernel);
 
 #ifdef __cplusplus
