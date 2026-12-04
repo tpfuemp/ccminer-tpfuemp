@@ -111,7 +111,8 @@ ccminer -a nebhash \
 ```
 
 `stratum+tcps://` is accepted as an alias for `stratum+ssl://`. TLS certificate
-verification stays enabled; use `--cert` only to supply a custom CA bundle.
+verification stays enabled unless `--no-strict-ssl` is given; use `--cert` to
+supply a custom CA bundle.
 
 `--benchmark -a nebhash --neb-dataset=...` mines a synthetic job: a model of
 slot 0 drawn from a fixed seed (an untrained model, so its rate is only

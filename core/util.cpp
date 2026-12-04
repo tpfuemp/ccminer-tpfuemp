@@ -447,6 +447,21 @@ static int sockopt_keepalive_cb(void *userdata, curl_socket_t fd,
 }
 #endif
 
+/* Pool TLS policy: --no-strict-ssl skips certificate and host name checks;
+ * --cert=FILE trusts that CA file, and with cert_any_host the host name is not
+ * checked either (so a cert file can move between hosts). */
+static void configure_pool_tls(CURL *curl, bool cert_any_host)
+{
+	if (opt_no_strict_ssl) {
+		curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
+		curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
+	} else if (opt_cert) {
+		curl_easy_setopt(curl, CURLOPT_CAINFO, opt_cert);
+		if (cert_any_host)
+			curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
+	}
+}
+
 /* For getwork (longpoll or wallet) - not stratum pools!
  * DO NOT USE DIRECTLY
  */
@@ -472,11 +487,7 @@ static json_t *json_rpc_call(CURL *curl, const char *url,
 	if (opt_protocol)
 		curl_easy_setopt(curl, CURLOPT_VERBOSE, 1);
 	curl_easy_setopt(curl, CURLOPT_URL, url);
-	if (opt_cert) {
-		curl_easy_setopt(curl, CURLOPT_CAINFO, opt_cert);
-		// ignore CN domain name, allow to move cert files
-		curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0);
-	}
+	configure_pool_tls(curl, true);
 	curl_easy_setopt(curl, CURLOPT_ENCODING, "");
 	curl_easy_setopt(curl, CURLOPT_FAILONERROR, 0);
 	curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1);
@@ -1253,11 +1264,9 @@ bool stratum_connect(struct stratum_ctx *sctx, const char *url)
 		sprintf(sctx->curl_url, "%s%s", sctx->tls ? "https" : "http", sep ? sep : "://");
 	}
 
-	if (sctx->tls && opt_cert) {
-		/* same policy as the HTTP RPC path: own CA file, any host name */
-		curl_easy_setopt(curl, CURLOPT_CAINFO, opt_cert);
-		curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0);
-	}
+	/* same policy as the HTTP RPC path: --cert = own CA file, any host name */
+	if (sctx->tls)
+		configure_pool_tls(curl, true);
 	if (opt_protocol)
 		curl_easy_setopt(curl, CURLOPT_VERBOSE, 1);
 	curl_easy_setopt(curl, CURLOPT_URL, sctx->curl_url);
@@ -1290,7 +1299,7 @@ bool stratum_connect(struct stratum_ctx *sctx, const char *url)
 	if (rc) {
 		applog(LOG_ERR, "Stratum connection failed: %s", sctx->curl_err_str);
 		if (sctx->tls && (rc == CURLE_SSL_CACERT || rc == CURLE_PEER_FAILED_VERIFICATION))
-			applog(LOG_ERR, "Pool certificate not trusted; pass its CA with --cert=FILE");
+			applog(LOG_ERR, "Pool certificate not trusted; pass its CA with --cert=FILE (or --no-strict-ssl)");
 		curl_easy_cleanup(curl);
 		sctx->curl = NULL;
 		return false;

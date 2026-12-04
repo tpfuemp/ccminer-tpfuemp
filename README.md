@@ -237,7 +237,9 @@ The pool certificate is verified against the system trust store. For a pool with
 a self-signed or private CA certificate, pass that CA with `--cert=FILE`; as on
 the HTTP path, the host name is then not checked. Under Schannel (Windows),
 `--cert` may have no effect, so import the CA into the Windows certificate store
-instead. Requires libcurl 7.18.2 or newer.
+instead. `--no-strict-ssl` skips certificate and host name verification for
+stratum TLS and HTTPS mining RPC; the server identity is then unchecked.
+Requires libcurl 7.18.2 or newer.
 
 Monitoring and control
 ----------------------

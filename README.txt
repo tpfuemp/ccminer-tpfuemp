@@ -180,6 +180,7 @@ its command line interface and options.
   -O, --userpass=U:P    username:password pair for mining server
   -u, --user=USERNAME   username for mining server
   -p, --pass=PASSWORD   password for mining server
+      --no-strict-ssl   skip TLS certificate and hostname verification
       --cert=FILE       certificate for mining server using SSL
   -x, --proxy=[PROTOCOL://]HOST[:PORT]  connect through a proxy
   -t, --threads=N       number of miner threads (default: number of nVidia GPUs in your system)
