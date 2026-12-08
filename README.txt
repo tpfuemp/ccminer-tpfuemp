@@ -1,5 +1,5 @@
 
-ccminer-tpfuemp 2026.11.2   "New: nebhash, xhash, hoosat (HTN); TLS stratum; HiveOS package"
+ccminer-tpfuemp 2026.12   "NEB 1.1.0 combined ticket, VerusHash 2.3, --no-strict-ssl"
 ---------------------------------------------------------------
 
 Donation addresses and contributor credits are in CREDITS.txt.
@@ -335,6 +335,31 @@ Toolkit, use the upstream project instead -- it retains that wider hardware and
 toolkit range: https://github.com/tpruvot/ccminer
 
 >>> RELEASE HISTORY <<<
+  Dec. 8th 2026 ccminer-tpfuemp 2026.12
+
+                  Consensus
+                    nebhash    NEB 1.1.0 combined ticket from block 30420;
+                               combined scan GTX 1080 Ti ~4.8 MH/s,
+                               RTX 3060 ~7 MH/s
+                    verus      VerusHash 2.3 (solution version >= 9,
+                               mainnet switch Dec. 4th 2026); 2.2 key
+                               store order fixed (~0.3% of nonces were
+                               hashed wrong); 2.3 GTX 1080 Ti ~11.0 MH/s,
+                               RTX 3060 ~10.9 MH/s
+
+                  New features
+                    --no-strict-ssl  turns off TLS certificate and host
+                                     name checks (stratum TLS, HTTPS RPC)
+
+                  Fixes
+                    xhash      per-GPU nonce ranges without overlap; a
+                               second thread on one GPU (-t, -d) stops the
+                               miner; a vardiff target applies at once
+                    verus      multi-GPU rigs could fail the self-test
+                    hive       libgomp bundled (missing on some HiveOS
+                               images); patch versions install into the
+                               right folder
+
   Nov. 29th 2026 ccminer-tpfuemp 2026.11.2
 
                   New algorithms
