@@ -2060,7 +2060,8 @@ static bool stratum_gen_work(struct stratum_ctx *sctx, struct work *work)
 			pthread_mutex_unlock(&stratum_work_lock);
 			return false;
 		}
-		if (!nebhash_have_model(sctx->job.neb_weights_hash)) {
+		if (!nebhash_have_model(sctx->job.neb_weights_hash) ||
+		    (sctx->job.neb_combined && !nebhash_have_model(sctx->job.neb_second_weights_hash))) {
 			if (opt_debug)
 				applog(LOG_DEBUG, "Nebhash: waiting for model %02x%02x...",
 					sctx->job.neb_weights_hash[0], sctx->job.neb_weights_hash[1]);
@@ -2115,6 +2116,9 @@ static bool stratum_gen_work(struct stratum_ctx *sctx, struct work *work)
 		memcpy(work->neb_model_hash, sctx->job.neb_weights_hash, 32);
 		work->neb_ntime = sctx->job.neb_time_start;
 		work->neb_slot = sctx->job.neb_slot;
+		work->neb_combined = sctx->job.neb_combined;
+		work->neb_second_slot = sctx->job.neb_second_slot;
+		memcpy(work->neb_second_model_hash, sctx->job.neb_second_weights_hash, 32);
 		work->is_nebhash = true;
 
 		/* the effective share target, pinned when the job arrived (nebhash_stratum_notify) */
