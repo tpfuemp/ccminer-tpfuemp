@@ -91,12 +91,16 @@ extern "C" int scanhash_xhash(int thr_id, struct work *work, uint32_t max_nonce,
 	}
 
 	if (!s_init[thr_id]) {
-		// DAG pointer, header and target are per-device constants: a second thread would overwrite them
-		if (gpu_threads > 1) {
-			gpulog(LOG_ERR, thr_id, "XHash: one CPU thread per GPU only (got %d per GPU, check -t)", gpu_threads);
-			proper_exit(EXIT_CODE_SW_INIT_ERROR);
-			*hashes_done = 0;
-			return 0;	// proper_exit() returns for every caller but the first
+		// DAG pointer, header and target are per-device constants: a second thread would overwrite them.
+		// Scan the device map: gpu_threads misses e.g. -t 3 on two GPUs (threads 0 and 2 on GPU 0).
+		for (int t = 0; t < opt_n_threads; t++) {
+			if (t != thr_id && device_map[t] == dev_id) {
+				gpulog(LOG_ERR, thr_id, "XHash: one CPU thread per GPU only (threads %d and %d on GPU %d, check -t / -d)",
+					thr_id, t, dev_id);
+				proper_exit(EXIT_CODE_SW_INIT_ERROR);
+				*hashes_done = 0;
+				return 0;	// proper_exit() returns for every caller but the first
+			}
 		}
 		cudaSetDevice(dev_id);
 		if (opt_cudaschedule == -1 && gpu_threads == 1) {

@@ -4149,8 +4149,18 @@ wait_stratum_url:
 
 		if (switchn != pool_switch_count) goto pool_switched;
 
+		/* XHash: a vardiff target (or a new header) on the same job id reaches the
+		 * GPUs at once instead of at the next scantime regen; the nonce range
+		 * survives a target-only change (scanhash_xhash). */
 		if (stratum.job.job_id &&
-		    (!g_work_time || strncmp(stratum.job.job_id, g_work.job_id + 8, sizeof(g_work.job_id)-8))) {
+		    (!g_work_time || strncmp(stratum.job.job_id, g_work.job_id + 8, sizeof(g_work.job_id)-8) ||
+		     (opt_algo == ALGO_XHASH &&
+		      (stratum.job.height != g_work.height ||
+		       memcmp(stratum.job.kawpow_header, g_work.kawpow_header, 32) ||
+		       memcmp(stratum.job.kawpow_seed, g_work.kawpow_seed, 32) ||
+		       memcmp(stratum.job.kawpow_target, g_work.kawpow_target, 32) ||
+		       stratum.xhash_prefix != g_work.xhash_prefix ||
+		       stratum.xhash_prefix_len != g_work.xhash_prefix_len)))) {
 			pthread_mutex_lock(&g_work_lock);
 			if (stratum_gen_work(&stratum, &g_work))
 				g_work_time = time(NULL);

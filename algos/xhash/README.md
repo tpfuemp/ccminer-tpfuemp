@@ -65,6 +65,11 @@ XHash search kernel: standard 40.97 MH/s, dedup 40.29 MH/s, using standard
 On a GTX 1080 Ti and an RTX 3060 the two are within 2 % of each other (epoch
 92); a GTX 1050 Ti was measured at about +9 % with `dedup`.
 
+XHash runs one mining thread per GPU, because its CUDA job and DAG state are
+per device; a second thread on the same GPU (`-t`, `-d`) stops the miner. When
+the pool changes only the share target of the current job (vardiff), scanning
+continues from the current nonce with the new target.
+
 ## Pool protocol
 
 XHash supports two common XHash stratum dialects, selected by the shape of
