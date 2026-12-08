@@ -2582,8 +2582,8 @@ static bool stratum_notify(struct stratum_ctx *sctx, json_t *params)
 	if (opt_algo == ALGO_XHASH) {
 		/* Two dialects:
 		 *  - KawPoW-style 7 params [job, header, seed, target, clean,
-		 *    height, nbits] — param 3 is the target string.
-		 *  - EthereumStratum [job, seed, header, clean, height?] — param 3
+		 *    height, nbits] - param 3 is the target string.
+		 *  - EthereumStratum [job, seed, header, clean, height?] - param 3
 		 *    is a boolean "clean" flag (rplant adds a 5th height param).
 		 * Detect by the type of param 3, not the count. */
 		if (json_is_string(json_array_get(params, 3)))

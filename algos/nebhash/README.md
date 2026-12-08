@@ -16,8 +16,14 @@ Mainnet jobs starting at block **30420** name both Kepler and TESS under
 `slots` and `weights_hashes`. The miner uses the same dataset file, evaluates
 each model with its own ChaCha8 block, and hashes the ordered digests and
 attempt key into a combined ticket. GPU hits are rechecked on the CPU before
-submission. The combined path uses table scans for both models and reports
-completed combined attempts. Earlier jobs still use the single-model scan.
+submission. Earlier jobs still use the single-model scan.
+
+The combined path has a table scan (both models walked per attempt) and a
+sparse scan: when one model's 16 draws hold at most one active sample, that
+model's digest is precomputed and only the other model is walked; when both
+are, no walk is needed. As for one model, the miner times both on the first
+calls for each model pair and keeps the faster; the hash rate counts evaluated
+combined attempts.
 
 ## Dataset
 
@@ -105,7 +111,11 @@ is `mining.set_target`. Target-to-difficulty uses yiimp's
   Sparse scan: the tickets of the first 32 attempts it evaluates are compared
   with the C reference, then the same two hit-set checks. A mismatch stops the
   miner; a CUDA resource failure only warns.
-- `NEBHASH_SELFTEST_FAULT=1`..`5` breaks one of these checks on purpose and
+- Every model pair of a combined job is self-tested the same way: CPU combined
+  tickets against the GPU hit sets of the table scan, and for the sparse scan
+  exact tickets per class (no walk, one walk), skipped nonces and the evaluated
+  count, for every launch-shape pair.
+- `NEBHASH_SELFTEST_FAULT=1`..`9` breaks one of these checks on purpose and
   must stop the miner (testing only).
 - `NEB_NEGATIVE_CONTROL_TABLE_CLIP` builds a kernel that clips one below
   `NEB_CLIP`, for checking that a differential test detects a wrong gradient.
@@ -128,12 +138,17 @@ slot 0 drawn from a fixed seed (an untrained model, so its rate is only
 comparable with other benchmark runs, not with a live pool), a header per
 thread and a target of one share per 2^22 attempts. Every hit is re-verified
 on the CPU like a pool share, and the counts are logged every 30 s.
+`NEBHASH_BENCH_COMBINED=1` benchmarks the combined ticket instead (a second
+seeded model on slot 1). `NEBHASH_BENCH_MODELS=file0[,file1]` replaces the
+seeded models with captured ones, one per file as `slot weights_hash
+packed_hex`; trained models are what the sparse scans need.
 
 ## Rates
 
 | GPU | Slot 0 | Slot 1 | Notes |
 | :-- | :-- | :-- | :-- |
 | GTX 1080 Ti (sm_61) | ~27-31 MH/s | ~180-220 MH/s | live pool, sparse scan, mainnet models of 2026-11-27 |
+| GTX 1080 Ti (sm_61) | ~4.8 MH/s combined | | `--benchmark` with captured mainnet models, combined sparse scan (block 30420 on) |
 
 Rates depend on the model state: the share of all-zero samples decides how many
 nonces the sparse scan evaluates.

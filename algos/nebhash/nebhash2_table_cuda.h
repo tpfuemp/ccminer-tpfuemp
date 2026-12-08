@@ -1,11 +1,9 @@
 #ifndef NEB_NEBHASH2_TABLE_CUDA_H
 #define NEB_NEBHASH2_TABLE_CUDA_H
-// Nonce scan of nebhash v2 (spec/nebhash-v2.md) on a CUDA device from a table of per-sample gradients: the contract of
-// nebhash2_cuda.h under other names, and the same tickets as pow/ref/nebhash2.c bit for bit (the miner checks them
-// against it). For each model the host evaluates every sample of the dataset once with neb2_sample_grad and uploads
-// one row per sample; an attempt then reads its 16 rows, adds them, clips the sum and hashes the digest. The status
-// values are cudaError_t codes; 0 is success. A handle belongs to one device and must be used from one thread at a
-// time.
+// Nonce scan of nebhash v2 (spec/nebhash-v2.md) on a CUDA device from a table of per-sample gradients, giving the same
+// tickets as nebhash2.c bit for bit (the miner re-checks every hit against it). Per model the host evaluates every
+// sample once and uploads one row per sample; an attempt reads its 16 rows, adds them, clips the sum and hashes it.
+// Status values are cudaError_t codes, 0 is success. A handle belongs to one device and one thread at a time.
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -15,10 +13,11 @@ extern "C" {
 typedef struct neb2t_scan neb2t_scan;
 
 // Values contains n x nin entries in 0..7, labels contains n entries in 0..1, and weights are in model order.
-// The handle keeps a copy of values and labels and builds the model table.
+// Values and labels are copied (one copy shared by all handles opened on the same data); the model table is built.
 int neb2t_scan_open(int device, int arch, const uint8_t *values, const uint8_t *labels, uint32_t n, const int8_t *weights,
                     uint32_t capacity, uint32_t max_hits, neb2t_scan **out);
-// Builds and uploads the table of another model: one sample evaluation per sample, on every thread of the host.
+// Builds and uploads the table of another model. The host table is shared by all handles on the same data and model,
+// so k devices switching to one model build it once.
 int neb2t_scan_set_model(neb2t_scan *s, const int8_t *weights);
 // Scans count nonces from start and reports hits whose ticket is at most bound.
 int neb2t_scan_run(neb2t_scan *s, const uint8_t *header, uint32_t start, uint32_t count, const uint8_t *bound,
@@ -26,6 +25,15 @@ int neb2t_scan_run(neb2t_scan *s, const uint8_t *header, uint32_t start, uint32_
 // Evaluates both models in slot order and compares the combined ticket.
 int neb2t_scan_combined(neb2t_scan *first, neb2t_scan *second, const uint8_t *header, uint32_t start,
                         uint32_t count, const uint8_t *bound, uint32_t *hits, uint32_t *nhits);
+
+// Combined sparse scan: of the nonces start .. start + count - 1 (no capacity limit), evaluates the attempts whose
+// draws hold at most one active sample for at least one of the two models (that model's digest is precomputed; the
+// other model is walked unless it is sparse too) and reports those whose combined ticket is not above bound. *nhits
+// gets the number of hits (only the first max_hits are stored), *evaluated the number of attempts evaluated.
+int neb2t_scan_combined_sparse(neb2t_scan *first, neb2t_scan *second, const uint8_t *header, uint32_t start,
+                               uint32_t count, const uint8_t *bound, uint32_t *hits, uint32_t *nhits, uint32_t *evaluated);
+// The active flags of the current model: bit s % 32 of word s / 32 is set when sample s has a non-zero gradient.
+const uint32_t *neb2t_scan_flags(const neb2t_scan *s);
 
 // Sparse scan: of the nonces start .. start + count - 1 (no capacity limit), evaluates only the attempts whose
 // 16 draws hold at most one sample with a non-zero gradient (their digest is precomputed), and reports those whose
