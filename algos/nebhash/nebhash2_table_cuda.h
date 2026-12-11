@@ -28,10 +28,17 @@ int neb2t_scan_combined(neb2t_scan *first, neb2t_scan *second, const uint8_t *he
 
 // Combined sparse scan: of the nonces start .. start + count - 1 (no capacity limit), evaluates the attempts whose
 // draws hold at most one active sample for at least one of the two models (that model's digest is precomputed; the
-// other model is walked unless it is sparse too) and reports those whose combined ticket is not above bound. *nhits
+// other model is walked unless it is sparse too, and only with at most kmax active draws) and reports those whose combined ticket is not above bound. *nhits
 // gets the number of hits (only the first max_hits are stored), *evaluated the number of attempts evaluated.
 int neb2t_scan_combined_sparse(neb2t_scan *first, neb2t_scan *second, const uint8_t *header, uint32_t start,
                                uint32_t count, const uint8_t *bound, uint32_t *hits, uint32_t *nhits, uint32_t *evaluated);
+// Caps of the combined sparse scan on the walked model's active draws (first = model 0 handle): a key is walked only
+// when the walked model has at most kmax active draws. set_kmax(first, k > 0) pins both caps (tests), 0 = automatic.
+void neb2t_scan_combined_kmax(const neb2t_scan *first, const neb2t_scan *second, int *kmax0, int *kmax1);
+void neb2t_scan_combined_set_kmax(neb2t_scan *first, int kmax);
+// Least share of the nonces the combined sparse scan evaluates (caps are raised to reach it): a caller whose nonce
+// space per job is limited sets it so the space lasts the job; 0 = caps by cost alone.
+void neb2t_scan_combined_set_min_frac(neb2t_scan *first, double frac);
 // The active flags of the current model: bit s % 32 of word s / 32 is set when sample s has a non-zero gradient.
 const uint32_t *neb2t_scan_flags(const neb2t_scan *s);
 
@@ -46,11 +53,11 @@ int neb2t_scan_sparse_dump(neb2t_scan *s, const uint8_t *header, uint32_t start,
                            uint32_t *nonces, uint8_t *tickets, uint32_t *ndump);
 // Samples of the current model with a non-zero gradient.
 uint32_t neb2t_scan_active(const neb2t_scan *s);
-// Threads per attempt the scan uses for the current model; 0 while it is still timing both shapes (sm_6x, after each
+// Threads per attempt the scan uses for the current model; 0 while it is still timing both shapes (after each
 // model build; the timed launches are ordinary scans).
 int neb2t_scan_threads(const neb2t_scan *s);
-// Launch shapes the scan may choose between (1, or 2 on sm_6x), and pinning one of them (i = -1: automatic again) so
-// a self-test can check each; a pinned scan does not time its launches.
+// Launch shapes the scan may choose between (2: THREADS and 32 threads per attempt), and pinning one of them
+// (i = -1: automatic again) so a self-test can check each; a pinned scan does not time its launches.
 int neb2t_scan_shapes(const neb2t_scan *s);
 void neb2t_scan_pin_shape(neb2t_scan *s, int i);
 void neb2t_scan_close(neb2t_scan *s);

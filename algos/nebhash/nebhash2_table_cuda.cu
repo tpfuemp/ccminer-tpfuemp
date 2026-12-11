@@ -8,6 +8,7 @@
 // factors of its 16 rows, transposed so that one entry of a linear layer is four dp4a, sums, clips, and hashes.
 #include "nebhash2_table_cuda.h"
 #include <cuda_runtime.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include <algorithm>
@@ -22,7 +23,8 @@
 #define THREADS 128
 #endif
 #define CHUNK 65536u  // attempts per launch
-// sm_6x: the launch shape (THREADS or 32 threads per attempt) is chosen per model. After each build, launches of at
+// The launch shape (THREADS or 32 threads per attempt) is chosen per model (sm_86 too since the sparse walks: 3060
+// live models x1.05 at 32 threads). After each build, launches of at
 // least TUNE_MIN attempts alternate the two shapes, timed after one warm-up, until each has TUNE_ATTEMPTS; the faster
 // is kept. Both shapes give the same tickets, and the timed launches are real work.
 #define TUNE_MIN 1024u
@@ -88,10 +90,20 @@ __global__ void header_prefix(const uint32_t *header, uint32_t *cv) {
 // One linear layer of an attempt (NT = threads per block). With FIXED (cin % 8 == 0, NT % 8 == 0) every entry
 // f = o * cin + q of this thread has f & 7 == tid & 7, so one accumulator replaces the runtime-indexed lane[f & 7].
 // Sums are mod 2^32, so the order of the additions does not change the ticket.
-static_assert(THREADS % 8 == 0, "the fixed lane index needs THREADS % 8 == 0");  // NT: 128 or 32
+static_assert(THREADS % 8 == 0, "the fixed lane index needs THREADS % 8 == 0");
+// bit 4w + b = byte b of error word w is non-zero, i.e. draw 4w + b contributes to this output
+__device__ __forceinline__ uint32_t draw_bits(const int32_t *d) {
+  uint32_t m = 0;
+#pragma unroll
+  for (int w = 0; w < 4; w++)
+#pragma unroll
+    for (int b = 0; b < 4; b++) m |= (((uint32_t)d[w] >> (8 * b)) & 0xffu ? 1u : 0u) << (4 * w + b);
+  return m;
+}  // NT: 128 or 32
 template <int NT, bool FIXED>
 __device__ __forceinline__ void linear_layer(const uint8_t *__restrict__ rows, const uint32_t *rb, const int32_t *S,
-                                             const TPlan &plan, int i, int tid, const int *act, int nact, uint32_t base, uint32_t *lane) {
+                                             const TPlan &plan, int i, int tid, const int *act, int nact, uint32_t dm,
+                                             uint32_t base, uint32_t *lane) {
   const int cin = plan.cin[i];
   const int xat = plan.at[i] + plan.cout[i];
   uint32_t acc = 0;
@@ -100,7 +112,7 @@ __device__ __forceinline__ void linear_layer(const uint8_t *__restrict__ rows, c
     for (int w = 0; w < 4; w++) {
       uint32_t v = 0;
       for (int b = 0; b < 4; b++)
-        v |= (uint32_t)__ldg(&rows[rb[4 * w + b] + xat + q]) << (8 * b);
+        v |= ((dm >> (4 * w + b)) & 1u ? (uint32_t)__ldg(&rows[rb[4 * w + b] + xat + q]) : 0u) << (8 * b);
       x[w] = (int32_t)v;
     }
     for (int j = 0; j < nact; j++) {
@@ -124,7 +136,8 @@ __device__ __forceinline__ void linear_layer(const uint8_t *__restrict__ rows, c
 // PRMT transposes four samples into the sample-packed words dp4a takes (byte k = sample 4w + k). Two fixed lanes.
 template <int NT>
 __device__ __forceinline__ void linear_layer_pairs(const uint8_t *__restrict__ rows, const uint32_t *rb, const int32_t *S,
-                                                   const TPlan &plan, int i, int tid, const int *act, int nact, uint32_t base, uint32_t *lane) {
+                                                   const TPlan &plan, int i, int tid, const int *act, int nact, uint32_t dm,
+                                                   uint32_t base, uint32_t *lane) {
   const int cin = plan.cin[i];
   const int xat = plan.at[i] + plan.cout[i];
   uint32_t acc0 = 0, acc1 = 0;
@@ -132,10 +145,11 @@ __device__ __forceinline__ void linear_layer_pairs(const uint8_t *__restrict__ r
     int32_t x0[4], x1[4];
 #pragma unroll
     for (int w = 0; w < 4; w++) {
-      const uint32_t a = __ldg((const unsigned short *)(rows + rb[4 * w + 0] + xat + q));
-      const uint32_t b = __ldg((const unsigned short *)(rows + rb[4 * w + 1] + xat + q));
-      const uint32_t c = __ldg((const unsigned short *)(rows + rb[4 * w + 2] + xat + q));
-      const uint32_t d = __ldg((const unsigned short *)(rows + rb[4 * w + 3] + xat + q));
+      // a draw with no non-zero error in this layer multiplies its inputs by 0: its loads are skipped
+      const uint32_t a = (dm >> (4 * w + 0)) & 1u ? __ldg((const unsigned short *)(rows + rb[4 * w + 0] + xat + q)) : 0u;
+      const uint32_t b = (dm >> (4 * w + 1)) & 1u ? __ldg((const unsigned short *)(rows + rb[4 * w + 1] + xat + q)) : 0u;
+      const uint32_t c = (dm >> (4 * w + 2)) & 1u ? __ldg((const unsigned short *)(rows + rb[4 * w + 2] + xat + q)) : 0u;
+      const uint32_t d = (dm >> (4 * w + 3)) & 1u ? __ldg((const unsigned short *)(rows + rb[4 * w + 3] + xat + q)) : 0u;
       const uint32_t t01 = a | (b << 16), t23 = c | (d << 16);  // bytes: s0q s0q1 s1q s1q1 | s2q s2q1 s3q s3q1
       x0[w] = (int32_t)__byte_perm(t01, t23, 0x6420);
       x1[w] = (int32_t)__byte_perm(t01, t23, 0x7531);
@@ -179,20 +193,39 @@ __global__ void NEB_TABLE_BOUNDS table_kernel(const uint8_t *__restrict__ rows, 
                                                         const uint32_t *__restrict__ bound, uint32_t *hits,
                                                         uint32_t max_hits, const uint32_t *__restrict__ cv,
                                                         uint32_t *digests = nullptr, const uint32_t *__restrict__ list = nullptr,
-                                                        const uint32_t *__restrict__ odig = nullptr) {
+                                                        const uint32_t *__restrict__ odig = nullptr,
+                                                        const uint32_t *__restrict__ kx = nullptr) {
   constexpr bool second_model = Mode == 2 || Mode == 4;  // ChaCha8 block 1, plan bank 1
   const TPlan &plan = Mode == 0 ? P : PC[second_model];
   extern __shared__ int32_t S[];  // per linear layer: cout x 4 words of errors (inputs reloaded from rows)
   __shared__ uint32_t key[8], idx[NEB_NB], lanes[8];
   __shared__ uint32_t wsum[8][NT / 32];
   __shared__ int active[NEB2_MAX_LAYERS][32], active_count[NEB2_MAX_LAYERS];
+  __shared__ uint32_t dmask[NEB2_MAX_LAYERS];  // linear layer: bit b = draw b has a non-zero error byte
   // conv: bit b of cm[i][o] = sample b has a non-zero gradient in output channel o of layer i; a sample whose channel
   // is inactive contributes exact zeros to that channel's weights, so its loads are skipped
   __shared__ uint32_t cm[NEB2_MAX_LAYERS][32], smask[NEB2_MAX_LAYERS][NEB_NB];
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 700
+  // conv layer with a mask: bit b = sample b is active in some channel (the OR of cm[i][*]); in the sparse walks
+  // (modes 3 / 4) the sm_6x quads / pairs paths load only these samples (an inactive sample's entries are all zero). Not on
+  // newer arches: the masked pairs loop raised the sm_86 128-thread walk from 48 to 64 registers and lost 5 %.
+  __shared__ uint32_t lm[NEB2_MAX_LAYERS];
+#define NEB2T_LM 1
+#endif
   const int tid = threadIdx.x;
   const uint32_t nonce = Mode >= 3 ? __ldg(&list[2 * blockIdx.x]) : start + blockIdx.x;
   if (tid < 8) lanes[tid] = 0;
-  if (tid == 0) {
+#ifdef NEB2T_LM
+  if (tid < NEB2_MAX_LAYERS) dmask[tid] = lm[tid] = 0;
+#else
+  if (tid < NEB2_MAX_LAYERS) dmask[tid] = 0;
+#endif
+  if (Mode >= 3) {
+    // the select pass (csparse_kernel) already computed this nonce's key and the walked model's draws: 8 key words
+    // and 16 sample indices per list entry, loaded in parallel instead of one thread's BLAKE3 + ChaCha8
+    if (tid < 8) key[tid] = __ldg(&kx[24 * (size_t)blockIdx.x + tid]);
+    else if (tid < 8 + NEB_NB) idx[tid - 8] = __ldg(&kx[24 * (size_t)blockIdx.x + tid]);
+  } else if (tid == 0) {
     uint32_t b1[16] = { h0[16], h0[17], h0[18], nonce };
     uint32_t k[8], u[16];
     blake3_compress(cv, b1, 0, 16, BLAKE3_CHUNK_END | BLAKE3_ROOT, k);
@@ -235,6 +268,7 @@ __global__ void NEB_TABLE_BOUNDS table_kernel(const uint8_t *__restrict__ rows, 
       const uint32_t mask = __ballot_sync(0xffffffffu, used);
       if (used) active[i][__popc(mask & ((1u << tid) - 1))] = tid;
       if (tid == 0) active_count[i] = __popc(mask);
+      if (used) atomicOr(&dmask[i], draw_bits(d));
     }
 #else
   if (tid < plan.nlayers && plan.kind[tid] == LINEAR) {
@@ -242,6 +276,7 @@ __global__ void NEB_TABLE_BOUNDS table_kernel(const uint8_t *__restrict__ rows, 
     for (int o = 0; o < plan.cout[tid]; o++) {
       const int32_t *d = S + plan.sh_d[tid] + 4 * o;
       if ((d[0] | d[1] | d[2] | d[3]) != 0) active[tid][count++] = o;
+      dmask[tid] |= draw_bits(d);
     }
     active_count[tid] = count;
   }
@@ -255,6 +290,9 @@ __global__ void NEB_TABLE_BOUNDS table_kernel(const uint8_t *__restrict__ rows, 
 #pragma unroll
       for (int b = 0; b < NEB_NB; b++) m |= ((smask[i][b] >> o) & 1u) << b;
       cm[i][o] = m;
+#ifdef NEB2T_LM
+      if (m) atomicOr(&lm[i], m);
+#endif
     }
   }
   __syncthreads();
@@ -263,11 +301,11 @@ __global__ void NEB_TABLE_BOUNDS table_kernel(const uint8_t *__restrict__ rows, 
     const uint32_t base = 7919u * (uint32_t)(i + 1);
     if (plan.kind[i] == LINEAR) {
       if ((plan.cin[i] & 7) == 0 && ((plan.at[i] + plan.cout[i]) & 1) == 0)
-        linear_layer_pairs<NT>(rows, rb, S, plan, i, tid, active[i], active_count[i], base, lane);
+        linear_layer_pairs<NT>(rows, rb, S, plan, i, tid, active[i], active_count[i], dmask[i], base, lane);
       else if ((plan.cin[i] & 7) == 0)
-        linear_layer<NT, true>(rows, rb, S, plan, i, tid, active[i], active_count[i], base, lane);
+        linear_layer<NT, true>(rows, rb, S, plan, i, tid, active[i], active_count[i], dmask[i], base, lane);
       else
-        linear_layer<NT, false>(rows, rb, S, plan, i, tid, active[i], active_count[i], base, lane);
+        linear_layer<NT, false>(rows, rb, S, plan, i, tid, active[i], active_count[i], dmask[i], base, lane);
     } else {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 700
       if (plan.kind[i] == NARROW && plan.am[i] >= 0 && (plan.blk[i] & 7) == 0 && plan.blk[i] <= 64) {
@@ -388,15 +426,36 @@ __global__ void NEB_TABLE_BOUNDS table_kernel(const uint8_t *__restrict__ rows, 
         // 2 * f is a multiple of 8), a quarter of the loads of the per-factor gather. Sums stay 32-bit (exact).
         // f = 4 * tid + 4 * NT * k, so the lanes are (4 * tid + j) & 7: four fixed accumulators.
         uint32_t acc0 = 0, acc1 = 0, acc2 = 0, acc3 = 0;
+        const uint32_t m0 = plan.am[i] >= 0 ? lm[i] : (1u << NEB_NB) - 1;
         for (int f = 4 * tid; f < plan.nw[i]; f += 4 * NT) {
           int G0 = 0, G1 = 0, G2 = 0, G3 = 0;
+          const uint8_t *rp = rows + plan.at[i] + 2 * f;
+          if (Mode < 3) {  // table scans: most samples are active, the unrolled gather is faster
 #pragma unroll
-          for (int b = 0; b < NEB_NB; b++) {
-            const uint2 v = __ldg((const uint2 *)(rows + rb[b] + plan.at[i] + 2 * f));
-            G0 += (int)(int16_t)(v.x & 0xffffu);
-            G1 += (int)v.x >> 16;
-            G2 += (int)(int16_t)(v.y & 0xffffu);
-            G3 += (int)v.y >> 16;
+            for (int b = 0; b < NEB_NB; b++) {
+              const uint2 v = __ldg((const uint2 *)(rp + rb[b]));
+              G0 += (int)(int16_t)(v.x & 0xffffu);
+              G1 += (int)v.x >> 16;
+              G2 += (int)(int16_t)(v.y & 0xffffu);
+              G3 += (int)v.y >> 16;
+            }
+          }
+          uint32_t m = Mode < 3 ? 0u : m0;
+          while (m) {
+            int bb[4];
+#pragma unroll
+            for (int u = 0; u < 4; u++) { bb[u] = m ? __ffs(m) - 1 : -1; m &= m - 1; }
+            uint2 v[4];
+#pragma unroll
+            for (int u = 0; u < 4; u++)
+              v[u] = bb[u] >= 0 ? __ldg((const uint2 *)(rp + idx[bb[u]] * (uint32_t)plan.row)) : make_uint2(0u, 0u);
+#pragma unroll
+            for (int u = 0; u < 4; u++) {
+              G0 += (int)(int16_t)(v[u].x & 0xffffu);
+              G1 += (int)v[u].x >> 16;
+              G2 += (int)(int16_t)(v[u].y & 0xffffu);
+              G3 += (int)v[u].y >> 16;
+            }
           }
           const int c0 = G0 < -CLIPV ? -CLIPV : (G0 > CLIPV ? CLIPV : G0);
           const int c1 = G1 < -CLIPV ? -CLIPV : (G1 > CLIPV ? CLIPV : G1);
@@ -417,14 +476,41 @@ __global__ void NEB_TABLE_BOUNDS table_kernel(const uint8_t *__restrict__ rows, 
         // row size and 2 * f are multiples of 4), halving the loads of the gather. Sums stay 32-bit, so they are
         // exact. f = 2 * tid + 2 * NT * k, so the lanes are (2 * tid + j) & 7: two fixed accumulators.
         uint32_t acc0 = 0, acc1 = 0;
+#ifdef NEB2T_LM
+        const uint32_t m0 = plan.am[i] >= 0 ? lm[i] : (1u << NEB_NB) - 1;
+#endif
         for (int f = 2 * tid; f < plan.nw[i]; f += 2 * NT) {
           int G0 = 0, G1 = 0;
+#ifdef NEB2T_LM
+          const uint8_t *rp = rows + plan.at[i] + 2 * f;
+          if (Mode < 3) {  // table scans: most samples are active, the unrolled gather is faster
+#pragma unroll
+            for (int b = 0; b < NEB_NB; b++) {
+              const uint32_t v = __ldg((const uint32_t *)(rp + rb[b]));
+              G0 += (int)(int16_t)(v & 0xffffu);
+              G1 += (int)v >> 16;
+            }
+          }
+          uint32_t m = Mode < 3 ? 0u : m0;
+          while (m) {
+            int bb[4];
+#pragma unroll
+            for (int u = 0; u < 4; u++) { bb[u] = m ? __ffs(m) - 1 : -1; m &= m - 1; }
+            uint32_t v[4];
+#pragma unroll
+            for (int u = 0; u < 4; u++)
+              v[u] = bb[u] >= 0 ? __ldg((const uint32_t *)(rp + idx[bb[u]] * (uint32_t)plan.row)) : 0u;
+#pragma unroll
+            for (int u = 0; u < 4; u++) { G0 += (int)(int16_t)(v[u] & 0xffffu); G1 += (int)v[u] >> 16; }
+          }
+#else
 #pragma unroll
           for (int b = 0; b < NEB_NB; b++) {
             const uint32_t v = __ldg((const uint32_t *)(rows + rb[b] + plan.at[i] + 2 * f));
             G0 += (int)(int16_t)(v & 0xffffu);
             G1 += (int)v >> 16;
           }
+#endif
           const int c0 = G0 < -CLIPV ? -CLIPV : (G0 > CLIPV ? CLIPV : G0);
           const int c1 = G1 < -CLIPV ? -CLIPV : (G1 > CLIPV ? CLIPV : G1);
           acc0 += (uint32_t)c0 ^ ((uint32_t)f + base);
@@ -560,7 +646,9 @@ __global__ void __launch_bounds__(256) sparse_kernel(const uint32_t *__restrict_
 // two draw sets hold at most one active sample each needs no table walk, and a key with one such slot needs only the
 // other model's walk. One thread per nonce: key, ChaCha8 blocks 0 and 1, 2 x 16 bitmap lookups. Both slots sparse:
 // ticket BLAKE3(dig0[s0] || dig1[s1] || key) here; only slot 1 sparse: {nonce, s1} to list a (walk model 0, mode 3);
-// only slot 0 sparse: {nonce, s0} to list b (walk model 1, mode 4); else skipped. A list entry past cap is dropped
+// only slot 0 sparse: {nonce, s0} to list b (walk model 1, mode 4), with the key and the walked model's 16 draws in
+// ka / kb; else skipped. A walk is listed only when the walked
+// model has at most kmax0 / kmax1 active draws (combined_kmax): nonces are free, so the cheap walks are taken. A list entry past cap is dropped
 // (not evaluated); evald counts the direct tickets plus the listed entries. Every evaluated attempt is a full ticket.
 __global__ void __launch_bounds__(256) csparse_kernel(const uint32_t *__restrict__ f0, const uint32_t *__restrict__ dg0,
                                                       uint32_t n0, const uint32_t *__restrict__ f1,
@@ -569,7 +657,7 @@ __global__ void __launch_bounds__(256) csparse_kernel(const uint32_t *__restrict
                                                       const uint32_t *__restrict__ bound, uint32_t *hits,
                                                       uint32_t max_hits, const uint32_t *__restrict__ cv,
                                                       uint32_t *evald, uint32_t *la, uint32_t *lb, uint32_t *lcount,
-                                                      uint32_t cap) {
+                                                      uint32_t cap, int kmax0, int kmax1, uint32_t *ka, uint32_t *kb) {
   const uint32_t g = blockIdx.x * blockDim.x + threadIdx.x;
   bool ev = false;
   if (g < count) {
@@ -611,13 +699,21 @@ __global__ void __launch_bounds__(256) csparse_kernel(const uint32_t *__restrict
         const uint32_t at = atomicAdd(hits, 1u);
         if (at < max_hits) hits[1 + at] = nonce;
       }
-    } else if (na1 <= 1 || na0 <= 1) {
-      const bool a = na1 <= 1;  // slot 1 precomputed: walk model 0
+    } else if ((na1 <= 1 && na0 <= kmax0) || (na0 <= 1 && na1 <= kmax1)) {
+      const bool a = na1 <= 1 && na0 <= kmax0;  // slot 1 precomputed: walk model 0
       const uint32_t at = atomicAdd(&lcount[a ? 0 : 1], 1u);
       if (at < cap) {
         uint32_t *l = a ? la : lb;
         l[2 * at] = nonce;
         l[2 * at + 1] = a ? s1 : s0;
+        // the walk's key and draws (ka / kb: 24 words per entry), so the walk does not recompute them
+        uint32_t *x = (a ? ka : kb) + 24 * (size_t)at;
+        const uint32_t n = a ? n0 : n1;
+        chacha8_block(k, u, a ? 0 : 1);
+#pragma unroll
+        for (int i = 0; i < 8; i++) x[i] = k[i];
+#pragma unroll
+        for (int j = 0; j < NEB_NB; j++) x[8 + j] = (uint32_t)(((unsigned long long)u[j] * n) >> 32);
         ev = true;
       }
     }
@@ -649,17 +745,23 @@ struct TableEntry {
   std::shared_ptr<const HostTable> t;    // null until built
 };
 
+// threads per attempt for the current model, 0 while timing both shapes (attempts and ms per shape THREADS, 32)
+struct Tune {
+  int threads, warm;
+  uint32_t n[2];
+  float ms[2];
+};
 struct neb2t_scan {
   int device, arch;
   uint32_t nactive;  // samples with a non-zero gradient (copy of the shared table's count)
   uint32_t *d_flags, *d_dig, *d_eval;
-  bool sm6x;           // compute capability 6.x: the launch shape is measured per model
-  int threads;         // threads per attempt for the current model; 0 while measuring
-  int tune_warm;       // the next timed launch is the warm-up
-  uint32_t tune_n[2];  // attempts timed per shape (THREADS, 32)
-  float tune_ms[2];
+  bool sm6x;           // compute capability 6.x: selects the walk cost constants
+  // launch-shape timing: [0] table walks, [1] combined sparse walks, whose few active draws favour 32 threads
+  Tune tune[2];
   cudaEvent_t ev[2];
   int pin;             // >= 0: every launch uses that shape (neb2t_scan_pin_shape), untimed
+  int kmax_pin;        // > 0: combined sparse cap on the walked model's active draws (neb2t_scan_combined_set_kmax)
+  double min_frac;     // combined sparse: least share of nonces to evaluate (a limited nonce space)
   TPlan plan;
   uint32_t n, capacity, max_hits;
   std::shared_ptr<const HostData> data;  // dataset copy, shared by every handle opened on the same content
@@ -670,7 +772,7 @@ struct neb2t_scan {
   uint8_t cached_prefix[64];
   bool prefix_ready;
   uint32_t *d_combined_digests;
-  uint32_t *d_clist, *d_ccount;  // combined sparse scan (first handle): lists a and b, 2 x CSPARSE_CAP entries each
+  uint32_t *d_clist, *d_ccount, *d_ckx;  // combined sparse scan (first handle): lists a and b, 2 x CSPARSE_CAP entries each
 };
 
 #define TRY(x) do { const cudaError_t e_ = (x); if (e_ != cudaSuccess) return (int)e_; } while (0)
@@ -963,11 +1065,15 @@ static int build(neb2t_scan *s, const int8_t *weights) {
   const HostTable &tb = *s->table->t;
   s->plan = tb.plan;
   s->nactive = tb.nactive;
-  s->threads = s->sm6x ? 0 : THREADS;
-  s->tune_warm = 1;
-  s->tune_n[0] = s->tune_n[1] = 0;
-  s->tune_ms[0] = s->tune_ms[1] = 0.f;
+  for (Tune &t : s->tune) {
+    t.threads = 0;
+    t.warm = 1;
+    t.n[0] = t.n[1] = 0;
+    t.ms[0] = t.ms[1] = 0.f;
+  }
   s->pin = -1;
+  s->kmax_pin = 0;
+  s->min_frac = 0;
   if (tb.rows.size() > UINT32_MAX) return (int)cudaErrorInvalidValue;
   TRY(cudaSetDevice(s->device));
   if (!s->d_flags) TRY(cudaMalloc(&s->d_flags, tb.flags.size() * 4));
@@ -1001,7 +1107,7 @@ int neb2t_scan_open(int device, int arch, const uint8_t *values, const uint8_t *
   s->d_header = s->d_bound = s->d_hits = NULL;
   s->d_cv = NULL;
   s->d_flags = s->d_dig = s->d_eval = NULL;
-  s->d_combined_digests = s->d_clist = s->d_ccount = NULL;
+  s->d_combined_digests = s->d_clist = s->d_ccount = s->d_ckx = NULL;
   s->nactive = 0;
   s->ev[0] = s->ev[1] = NULL;
   memset(&s->plan, 0, sizeof s->plan);
@@ -1009,8 +1115,8 @@ int neb2t_scan_open(int device, int arch, const uint8_t *values, const uint8_t *
   int major = 0;
   if (e == cudaSuccess) e = cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, device);
   s->sm6x = major == 6;
-  if (e == cudaSuccess && s->sm6x) e = cudaEventCreate(&s->ev[0]);
-  if (e == cudaSuccess && s->sm6x) e = cudaEventCreate(&s->ev[1]);
+  if (e == cudaSuccess) e = cudaEventCreate(&s->ev[0]);
+  if (e == cudaSuccess) e = cudaEventCreate(&s->ev[1]);
   if (e == cudaSuccess) e = cudaMalloc(&s->d_header, 80);
   if (e == cudaSuccess) e = cudaMalloc(&s->d_cv, 32);
   if (e == cudaSuccess) e = cudaMalloc(&s->d_bound, 32);
@@ -1093,25 +1199,29 @@ int neb2t_scan_sparse_dump(neb2t_scan *s, const uint8_t *header, uint32_t start,
 
 uint32_t neb2t_scan_active(const neb2t_scan *s) { return s->nactive; }
 
-// sm_6x launch shape of a handle (1 = 32 threads per attempt): pinned, chosen, or while timing the less timed one. Every
+// launch shape of a handle (1 = 32 threads per attempt): pinned, chosen, or while timing the less timed one. Every
 // launch on the handle's table (modes 0-4) of at least TUNE_MIN attempts is timed until the choice is made.
-static int shape_of(const neb2t_scan *s) {
-  return s->pin >= 0 ? s->pin : s->threads ? (s->threads == 32) : (s->tune_n[1] < s->tune_n[0]);
+static int shape_of(const neb2t_scan *s, int w = 0) {
+  const Tune &t = s->tune[w];
+  return s->pin >= 0 ? s->pin : t.threads ? (t.threads == 32) : (t.n[1] < t.n[0]);
 }
-static bool tune_timed(const neb2t_scan *s, uint32_t part) { return s->pin < 0 && s->threads == 0 && part >= TUNE_MIN; }
-static int tune_end(neb2t_scan *s, int k, uint32_t part) {
+static bool tune_timed(const neb2t_scan *s, uint32_t part, int w = 0) {
+  return s->pin < 0 && s->tune[w].threads == 0 && part >= TUNE_MIN;
+}
+static int tune_end(neb2t_scan *s, int k, uint32_t part, int w = 0) {
+  Tune &t = s->tune[w];
   float ms = 0.f;
   TRY(cudaEventRecord(s->ev[1]));
   TRY(cudaEventSynchronize(s->ev[1]));
   TRY(cudaEventElapsedTime(&ms, s->ev[0], s->ev[1]));
-  if (s->tune_warm) {
-    s->tune_warm = 0;
+  if (t.warm) {
+    t.warm = 0;
     return 0;
   }
-  s->tune_ms[k] += ms;
-  s->tune_n[k] += part;
-  if (s->tune_n[0] >= TUNE_ATTEMPTS && s->tune_n[1] >= TUNE_ATTEMPTS)
-    s->threads = s->tune_ms[1] / s->tune_n[1] < s->tune_ms[0] / s->tune_n[0] ? 32 : THREADS;
+  t.ms[k] += ms;
+  t.n[k] += part;
+  if (t.n[0] >= TUNE_ATTEMPTS && t.n[1] >= TUNE_ATTEMPTS)
+    t.threads = t.ms[1] / t.n[1] < t.ms[0] / t.n[0] ? 32 : THREADS;
   return 0;
 }
 
@@ -1204,61 +1314,105 @@ int neb2t_scan_combined(neb2t_scan *first, neb2t_scan *second, const uint8_t *he
 // Combined sparse scan, see csparse_kernel. Per select launch of up to CSPARSE_CHUNK nonces the list counts are read
 // back and the lists walked (mode 3 on the first model, mode 4 on the second). Hits and evaluated attempts accumulate in
 // the second handle, as in neb2t_scan_combined.
-#define CSPARSE_CHUNK (1u << 22)
-#define CSPARSE_CAP   (1u << 21)  // entries per list and launch (half a chunk; trained models list about a tenth)
+// Active-draw caps of the combined sparse scan. The 16 draws are uniform with replacement, so a model's active draws
+// are Binomial(16, nactive / n). Over the caps (K0, K1) this minimises time per evaluated attempt
+// = (select + sum of listed walks) / (direct + listed), with a walk of k active draws costing WALK_FIXED + k and the
+// select pass SELECT per key, both in units of one active draw, measured per arch with the harness wcost census:
+// sm_6x (1080 Ti, 32 threads) ~77 + 13 k ns per walk, select ~0.34 ns per key; sm_86 (3060, 128 threads)
+// ~100 + 6.4 k ns, select ~0.46 ns (other archs take the sm_86 values, unmeasured). Only the caps that evaluate at
+// least first->min_frac of the nonces are considered.
+static void combined_kmax(const neb2t_scan *first, const neb2t_scan *second, int *k0, int *k1) {
+  double P[2][NEB_NB + 1];
+  const neb2t_scan *h[2] = {first, second};
+  for (int m = 0; m < 2; m++) {
+    const double p = h[m]->n ? (double)h[m]->nactive / h[m]->n : 0.0;
+    double c = 1.0;  // binomial coefficient
+    for (int k = 0; k <= NEB_NB; k++) {
+      P[m][k] = c * pow(p, k) * pow(1.0 - p, NEB_NB - k);
+      c = c * (NEB_NB - k) / (k + 1);
+    }
+  }
+  const double WALK_FIXED = first->sm6x ? 5.9 : 15.6, SELECT_COST = first->sm6x ? 0.026 : 0.071;
+  const double lo0 = P[0][0] + P[0][1], lo1 = P[1][0] + P[1][1];
+  double best = 0;
+  *k0 = *k1 = NEB_NB;
+  for (int a = 1; a <= NEB_NB; a++)
+    for (int b = 1; b <= NEB_NB; b++) {
+      double f = lo0 * lo1, t = SELECT_COST;
+      for (int k = 2; k <= a; k++) { f += P[0][k] * lo1; t += P[0][k] * lo1 * (WALK_FIXED + k); }
+      for (int k = 2; k <= b; k++) { f += P[1][k] * lo0; t += P[1][k] * lo0 * (WALK_FIXED + k); }
+      if (f > 0 && f >= first->min_frac && (best == 0 || t / f < best)) { best = t / f; *k0 = a; *k1 = b; }
+    }
+  if (first->kmax_pin > 0) *k0 = *k1 = first->kmax_pin;
+}
+void neb2t_scan_combined_kmax(const neb2t_scan *first, const neb2t_scan *second, int *kmax0, int *kmax1) {
+  combined_kmax(first, second, kmax0, kmax1);
+}
+void neb2t_scan_combined_set_kmax(neb2t_scan *first, int kmax) { first->kmax_pin = kmax; }
+void neb2t_scan_combined_set_min_frac(neb2t_scan *first, double frac) { first->min_frac = frac; }
+
+#define NEB2T_WALK_KX 1  // the walk takes key + draws from the select pass (harness wcost builds them)
+#define CSPARSE_CHUNK (1u << 21)
+// entries per list and launch: a quarter of a chunk (the capped scan lists ~4-15 % of keys; uncapped ~40 % would drop
+// some, which only leaves those nonces unevaluated). Each entry also holds 24 words of key + draws: 2 x 48 MB.
+#define CSPARSE_CAP   (1u << 19)
 int neb2t_scan_combined_sparse(neb2t_scan *first, neb2t_scan *second, const uint8_t *header, uint32_t start,
                                uint32_t count, const uint8_t *bound, uint32_t *hits, uint32_t *nhits, uint32_t *evaluated) {
   if (!count || first->device != second->device) return (int)cudaErrorInvalidValue;
   TRY(cudaSetDevice(first->device));
   if (!first->d_clist) TRY(cudaMalloc(&first->d_clist, (size_t)4 * CSPARSE_CAP * sizeof(uint32_t)));
   if (!first->d_ccount) TRY(cudaMalloc(&first->d_ccount, 2 * sizeof(uint32_t)));
+  if (!first->d_ckx) TRY(cudaMalloc(&first->d_ckx, (size_t)2 * 24 * CSPARSE_CAP * sizeof(uint32_t)));
   TRY(cudaMemcpyToSymbol(PC, &first->plan, sizeof(TPlan), 0));
   TRY(cudaMemcpyToSymbol(PC, &second->plan, sizeof(TPlan), sizeof(TPlan)));
   const int st = upload_job(second, header, bound);
   if (st) return st;
   TRY(cudaMemset(second->d_eval, 0, 4));
   uint32_t *la = first->d_clist, *lb = first->d_clist + 2 * CSPARSE_CAP;
+  uint32_t *ka = first->d_ckx, *kb = first->d_ckx + 24 * (size_t)CSPARSE_CAP;
   const size_t shm0 = (size_t)first->plan.shared_words * 4, shm1 = (size_t)second->plan.shared_words * 4;
+  int kmax0, kmax1;
+  combined_kmax(first, second, &kmax0, &kmax1);
   for (uint32_t done = 0; done < count;) {
     const uint32_t part = count - done < CSPARSE_CHUNK ? count - done : CSPARSE_CHUNK;
     TRY(cudaMemset(first->d_ccount, 0, 2 * sizeof(uint32_t)));
     csparse_kernel<<<(part + 255) / 256, 256>>>(first->d_flags, first->d_dig, first->n, second->d_flags, second->d_dig,
                                                  second->n, second->d_header, start + done, part, second->d_bound,
                                                  second->d_hits, second->max_hits, second->d_cv, second->d_eval, la, lb,
-                                                 first->d_ccount, CSPARSE_CAP);
+                                                 first->d_ccount, CSPARSE_CAP, kmax0, kmax1, ka, kb);
     TRY(cudaGetLastError());
     uint32_t nl[2];
     TRY(cudaMemcpy(nl, first->d_ccount, sizeof nl, cudaMemcpyDeviceToHost));
     const uint32_t na = nl[0] < CSPARSE_CAP ? nl[0] : CSPARSE_CAP, nb = nl[1] < CSPARSE_CAP ? nl[1] : CSPARSE_CAP;
     if (na) {
-      const int warp0 = shape_of(first);
-      const bool timed = tune_timed(first, na);
+      const int warp0 = shape_of(first, 1);
+      const bool timed = tune_timed(first, na, 1);
       if (timed) TRY(cudaEventRecord(first->ev[0]));
       if (warp0)
         table_kernel<32, 3><<<na, 32, shm0>>>(first->d_rows, first->n, second->d_header, 0, second->d_bound,
-            second->d_hits, second->max_hits, second->d_cv, nullptr, la, second->d_dig);
+            second->d_hits, second->max_hits, second->d_cv, nullptr, la, second->d_dig, ka);
       else
         table_kernel<THREADS, 3><<<na, THREADS, shm0>>>(first->d_rows, first->n, second->d_header, 0, second->d_bound,
-            second->d_hits, second->max_hits, second->d_cv, nullptr, la, second->d_dig);
+            second->d_hits, second->max_hits, second->d_cv, nullptr, la, second->d_dig, ka);
       TRY(cudaGetLastError());
       if (timed) {
-        const int st = tune_end(first, warp0, na);
+        const int st = tune_end(first, warp0, na, 1);
         if (st) return st;
       }
     }
     if (nb) {
-      const int warp1 = shape_of(second);
-      const bool timed = tune_timed(second, nb);
+      const int warp1 = shape_of(second, 1);
+      const bool timed = tune_timed(second, nb, 1);
       if (timed) TRY(cudaEventRecord(second->ev[0]));
       if (warp1)
         table_kernel<32, 4><<<nb, 32, shm1>>>(second->d_rows, second->n, second->d_header, 0, second->d_bound,
-            second->d_hits, second->max_hits, second->d_cv, nullptr, lb, first->d_dig);
+            second->d_hits, second->max_hits, second->d_cv, nullptr, lb, first->d_dig, kb);
       else
         table_kernel<THREADS, 4><<<nb, THREADS, shm1>>>(second->d_rows, second->n, second->d_header, 0, second->d_bound,
-            second->d_hits, second->max_hits, second->d_cv, nullptr, lb, first->d_dig);
+            second->d_hits, second->max_hits, second->d_cv, nullptr, lb, first->d_dig, kb);
       TRY(cudaGetLastError());
       if (timed) {
-        const int st = tune_end(second, warp1, nb);
+        const int st = tune_end(second, warp1, nb, 1);
         if (st) return st;
       }
     }
@@ -1276,8 +1430,8 @@ int neb2t_scan_combined_sparse(neb2t_scan *first, neb2t_scan *second, const uint
 // bit s of word s / 32: sample s of the current model has a non-zero gradient
 const uint32_t *neb2t_scan_flags(const neb2t_scan *s) { return s->table && s->table->t ? s->table->t->flags.data() : NULL; }
 
-int neb2t_scan_threads(const neb2t_scan *s) { return s->threads; }
-int neb2t_scan_shapes(const neb2t_scan *s) { return s->sm6x ? 2 : 1; }
+int neb2t_scan_threads(const neb2t_scan *s) { return s->tune[0].threads; }
+int neb2t_scan_shapes(const neb2t_scan *) { return 2; }
 void neb2t_scan_pin_shape(neb2t_scan *s, int i) { s->pin = i >= 0 && i < neb2t_scan_shapes(s) ? i : -1; }
 
 void neb2t_scan_close(neb2t_scan *s) {
@@ -1296,6 +1450,7 @@ void neb2t_scan_close(neb2t_scan *s) {
   cudaFree(s->d_combined_digests);
   cudaFree(s->d_clist);
   cudaFree(s->d_ccount);
+  cudaFree(s->d_ckx);
   delete s;
 }
 

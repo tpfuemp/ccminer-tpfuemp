@@ -276,7 +276,7 @@ bool scan_selftest(int thr_id, neb2t_scan *h, const Model &m, int slot, bool *sp
 	uint8_t bound[32];
 	uint32_t hits[NEB_MAX_HITS + 1], nh = 0;
 	bool ran = true, leg_a = true, leg_b = true;
-	/* every launch shape the scan may pick for this model (two on sm_6x), each pinned in turn */
+	/* every launch shape the scan may pick for this model (128 and 32 threads), each pinned in turn */
 	const int shapes = neb2t_scan_shapes(h);
 	int bad_shape = -1;
 
@@ -933,14 +933,17 @@ static bool combined_selftest(int thr_id, neb2t_scan *first, neb2t_scan *second,
 	neb2t_scan_pin_shape(first, -1);
 	neb2t_scan_pin_shape(second, -1);
 
-	/* Combined sparse scan: nonces classified on the CPU with the handles' active flags (no walk, walk model 0,
-	 * walk model 1, skipped). Per class up to 8 nonces (4 with no walk) must hit at their own CPU ticket and not at
+	/* Combined sparse scan: nonces classified on the CPU with the handles' active flags, caps on active draws
+	 * pinned off for the test (every one-slot-sparse key is walked, a superset of what any cap walks; with the
+	 * model's own caps a sparse pair can leave no key to walk in the sample, and the pair would keep the table
+	 * scan), released below on every path (no walk, walk model 0, walk model 1, skipped). Per class up to 8 nonces (4 with no walk) must hit at their own CPU ticket and not at
 	 * ticket - 1; skipped nonces evaluate nothing; over NEB_ST_CSRANGE nonces at an all-ones bound, hits and
 	 * evaluated equal the CPU count. Every launch shape pair. NEBHASH_SELFTEST_FAULT=8 / 9 break the ticket - 1 and
 	 * count legs. A pair with nothing to walk is not tested and keeps the table scan. cs_ran: CUDA ran (a failure
 	 * goes to the gate); cs_cpu: the CPU reference ran (a failure only keeps the table scan). */
 	bool cs_ran = true, cs_cpu = true, cs_tickets = true, cs_skip = true, cs_range = true;
 	std::vector<uint32_t> cls[4];
+	neb2t_scan_combined_set_kmax(first, NEB_NB);
 	uint32_t in_range = 0;
 	if (ran && leg1 && leg2 && leg3) {
 		const uint32_t cs0 = start + NEB_ST_N;
@@ -1033,6 +1036,7 @@ static bool combined_selftest(int thr_id, neb2t_scan *first, neb2t_scan *second,
 		neb2t_scan_pin_shape(second, -1);
 		*csparse_ok = cs_cpu && cs_ran && cs_tickets && cs_skip && cs_range;
 	}
+	neb2t_scan_combined_set_kmax(first, 0);
 
 	gettimeofday(&t1, NULL);
 	const double ms = 1e3 * (t1.tv_sec - t0.tv_sec) + 1e-3 * (t1.tv_usec - t0.tv_usec);
@@ -1135,9 +1139,12 @@ static int scan_combined(int thr_id, struct work *work, uint32_t end, unsigned l
 			(sparse ? cs->crate_sparse : cs->crate_table) = evaluated / sec;
 		if (cs->cmode == 0 && full && sec > 0 && ++cs->ccalls >= 4) {
 			cs->cmode = cs->crate_sparse > cs->crate_table ? 2 : 1;
-			gpulog(LOG_INFO, thr_id, "nebhash slots %d+%d: combined sparse scan %.2f MH/s (%.3f %% of nonces evaluated), "
-				"table %.2f MH/s: using the %s scan", first_slot, second_slot, cs->crate_sparse / 1e6, 100.0 * cs->cfrac,
-				cs->crate_table / 1e6, cs->cmode == 2 ? "sparse" : "table");
+			int kmax0, kmax1;
+			neb2t_scan_combined_kmax(first_scan->h, second_scan->h, &kmax0, &kmax1);
+			gpulog(LOG_INFO, thr_id, "nebhash slots %d+%d: combined sparse scan %.2f MH/s (%.3f %% of nonces evaluated, "
+				"walks up to %d / %d active draws), table %.2f MH/s: using the %s scan", first_slot, second_slot,
+				cs->crate_sparse / 1e6, 100.0 * cs->cfrac, kmax0, kmax1, cs->crate_table / 1e6,
+				cs->cmode == 2 ? "sparse" : "table");
 		}
 	}
 	/* the work done: on the sparse path only the evaluated attempts count, as for the pool */
