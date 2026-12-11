@@ -19,7 +19,7 @@ int neb2t_scan_open(int device, int arch, const uint8_t *values, const uint8_t *
 // Builds and uploads the table of another model. The host table is shared by all handles on the same data and model,
 // so k devices switching to one model build it once.
 int neb2t_scan_set_model(neb2t_scan *s, const int8_t *weights);
-// Scans count nonces from start and reports hits whose ticket is at most bound.
+// Scans count nonces from start and reports hits whose ticket is at most bound (*nhits <= the handle's max_hits).
 int neb2t_scan_run(neb2t_scan *s, const uint8_t *header, uint32_t start, uint32_t count, const uint8_t *bound,
                    uint32_t *hits, uint32_t *nhits);
 // Evaluates both models in slot order and compares the combined ticket.
@@ -44,7 +44,8 @@ const uint32_t *neb2t_scan_flags(const neb2t_scan *s);
 
 // Sparse scan: of the nonces start .. start + count - 1 (no capacity limit), evaluates only the attempts whose
 // 16 draws hold at most one sample with a non-zero gradient (their digest is precomputed), and reports those whose
-// ticket is not above bound. *evaluated gets the number of attempts evaluated: the work done, for the hash rate.
+// ticket is not above bound (*nhits <= the handle's max_hits). *evaluated gets the number of attempts evaluated: the
+// work done, for the hash rate.
 int neb2t_scan_run_sparse(neb2t_scan *s, const uint8_t *header, uint32_t start, uint32_t count, const uint8_t *bound,
                           uint32_t *hits, uint32_t *nhits, uint32_t *evaluated);
 // Self-test of the sparse scan: the nonce and the ticket (32 bytes, little-endian words) of up to max attempts the

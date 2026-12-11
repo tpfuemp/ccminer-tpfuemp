@@ -1381,7 +1381,7 @@ int nebhash_scanhash(int thr_id, struct work *work, uint32_t max_nonce,
 
 	std::shared_ptr<Model> m = find_model(work->neb_model_hash);
 	int found = 0;
-	for (uint32_t i = 0; i < nhits && found < MAX_NONCES; i++) {
+	for (uint32_t i = 0; i < nhits && i < NEB_MAX_HITS && found < MAX_NONCES; i++) {
 		uint32_t nonce = hits[i];
 		write_le32(header + 76, nonce);
 		uint8_t ticket[32];
