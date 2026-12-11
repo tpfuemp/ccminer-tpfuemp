@@ -231,7 +231,9 @@ Pool URLs may be `stratum+tcp://` (plain) or `stratum+ssl://` /
 `stratum+tcps://` (TLS). The TLS forms open a real TLS session through libcurl
 (OpenSSL on Linux, Schannel on Windows). This also applies to a TLS URL received
 from an `X-Stratum` header, and a pool's `client.reconnect` keeps the TLS scheme
-instead of falling back to plain text.
+instead of falling back to plain text. For `-a nebhash`, `stratum+neb://` /
+`stratum+nebs://` select the NEB node's binary work protocol (see
+`algos/nebhash/README.md`).
 
 The pool certificate is verified against the system trust store. For a pool with
 a self-signed or private CA certificate, pass that CA with `--cert=FILE`; as on

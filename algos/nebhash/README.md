@@ -8,7 +8,9 @@ little-endian ticket that is compared with the pool's share target. No floating
 point, no DAG and no epoch regeneration.
 
 `-a neb` is an alias for `-a nebhash`. Both plaintext `stratum+tcp://` and TLS
-`stratum+ssl://` / `stratum+tcps://` are supported.
+`stratum+ssl://` / `stratum+tcps://` are supported for `neb-pool/1` pools, and
+`stratum+neb://` / `stratum+nebs://` for pools that serve the node's binary work
+protocol (see below).
 
 ## NEB 1.1.0
 
@@ -120,6 +122,33 @@ is `mining.set_target`. Target-to-difficulty uses yiimp's
 - `NEB_NEGATIVE_CONTROL_TABLE_CLIP` builds a kernel that clips one below
   `NEB_CLIP`, for checking that a differential test detects a wrong gradient.
 
+## Work protocol (`stratum+neb://`)
+
+Some pools (AriaPool) serve the NEB node's own work service instead of JSON
+stratum: binary frames `LE32(length) || type || payload` (NEB `spec/node.md`
+section 7.1, `spec/combined-ticket.md` section 6). `stratum+neb://` selects it
+over TCP and `stratum+nebs://` over TLS.
+
+| Frame | Direction | Use |
+| :-- | :-- | :-- |
+| Hello (1) | miner -> pool | `version 1`, name `<neb-address>.<worker>`; sent instead of authorize. |
+| Model (7) | pool -> miner | dataset index, weights hash, packed weights; one per slot. |
+| Job (2) | pool -> miner | the job fields of `mining.notify`, plus the extranonce size. |
+| Share (6) | miner -> pool | `job id, nonce` of a share. No answer. |
+| Submit (4) | miner -> pool | `job id, extranonce, time, nonce` of a block solution. |
+| Result (5) | pool -> miner | the answer to a Submit. |
+
+The miner translates each received frame into the matching `neb-pool/1`
+message, so jobs, models and scans are the same as over JSON stratum. A job
+uses the Model frames received since the job before it; a job without any
+keeps the previous models (the pool sends models only when they change). The
+job's `share_target` is the pool's share threshold. A share is valid only on
+the job's reference header (extranonce all zero, time `time_start`), so the
+miner keeps the extranonce at zero for each job and every job brings a new
+`time_start`. Because the protocol does not answer shares, the log shows
+`share N sent` instead of `accepted`; the pool's own statistics show what was
+credited.
+
 ## Usage
 
 ```bash
@@ -127,6 +156,13 @@ ccminer -a nebhash \
   -o stratum+ssl://pool.example.org:3645 \
   -u <neb-address>.<worker> -p c=NEB \
   --neb-dataset=/path/to/neb-datasets.bin
+```
+
+Work-protocol pool (no password is used):
+
+```bash
+ccminer -a nebhash -o stratum+neb://neb.ariabrain.com:3370 \
+  -u <neb-address>.<worker> --neb-dataset=/path/to/neb-datasets.bin
 ```
 
 `stratum+tcps://` is accepted as an alias for `stratum+ssl://`. TLS certificate
@@ -149,6 +185,8 @@ packed_hex`; trained models are what the sparse scans need.
 | :-- | :-- | :-- | :-- |
 | GTX 1080 Ti (sm_61) | ~27-31 MH/s | ~180-220 MH/s | live pool, sparse scan, mainnet models of 2026-11-27 |
 | GTX 1080 Ti (sm_61) | ~4.8 MH/s combined | | `--benchmark` with captured mainnet models, combined sparse scan (block 30420 on) |
+| GTX 1080 Ti (sm_61) | ~4.55 MH/s combined | | live AriaPool (`stratum+neb://`), blocks 30944-30951, 44 shares sent, 44 credited, 0 invalid |
+| RTX 3060 (sm_86) | ~6.7 MH/s combined | | live AriaPool (`stratum+neb://`), 31 shares sent, all credited, 0 invalid |
 
 Rates depend on the model state: the share of all-zero samples decides how many
 nonces the sparse scan evaluates.

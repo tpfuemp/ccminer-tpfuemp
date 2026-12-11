@@ -59,6 +59,19 @@ extern "C" {
  * window through the measured fraction, clamped to this range. */
 #define NEB_SPARSE_MIN  (1u << 20)
 #define NEB_SPARSE_CAP  (1u << 27)
+/* Nonce budget of the NEB work protocol: shares count only on the job's reference header, so a thread has its
+ * 2^32 / threads nonces per header. The combined sparse scan evaluates only the attempts it walks cheaply; its caps
+ * are raised so that a thread's slice lasts a header's life at the measured rate. A slice used up earlier is
+ * rescanned on the same header and re-finds its shares (duplicates). The life is measured per thread (average
+ * interval between header changes) times NEB_NATIVE_JOB_MARGIN, clamped to the range below; NEB_NATIVE_JOB_SECS
+ * until the first interval is seen. */
+#define NEB_NATIVE_JOB_SECS   60.0
+#define NEB_NATIVE_JOB_MARGIN 1.25
+#define NEB_NATIVE_JOB_MIN    20.0
+#define NEB_NATIVE_JOB_MAX    120.0
+
+/* NEB work protocol client (core/util.cpp): true while the pool speaks it */
+extern bool nebwork_active(void);
 /* --benchmark: one share per 2^22 attempts (a few per second), each re-verified on the CPU. */
 #define NEB_BENCH_BITS  22
 
@@ -97,6 +110,12 @@ struct ScanHandle {
 	bool csparse_ok = false;
 	int ccalls = 0, cmode = 0;
 	double crate_table = 0, crate_sparse = 0, cfrac = 0;
+	double crate_ev = 0;     /* evaluated attempts per second of the last sparse calls (nonce budget) */
+	double cbudget = 0;      /* least evaluated share applied: rises at once, falls only below 80 % of it, since
+	                          * higher caps lower crate_ev and would lower the budget again (flapping caps) */
+	int ckmax0 = 0, ckmax1 = 0;  /* caps last logged */
+	uint8_t chdr[76] = {0};      /* header (without the nonce) of the last combined call, its first sight, and */
+	double chdr_t = 0, cjob = 0; /* the average interval between header changes (nonce budget) */
 };
 
 std::vector<Dataset> g_datasets;
@@ -1090,6 +1109,8 @@ static int scan_combined(int thr_id, struct work *work, uint32_t end, unsigned l
 		}
 		first_scan->ccalls = first_scan->cmode = 0;
 		first_scan->crate_table = first_scan->crate_sparse = first_scan->cfrac = 0;
+		first_scan->crate_ev = first_scan->cbudget = 0;
+		first_scan->ckmax0 = first_scan->ckmax1 = 0;
 		first_scan->combined_test_slot = second_slot;
 		memcpy(first_scan->combined_test_hash, work->neb_second_model_hash, 32);
 	}
@@ -1113,6 +1134,40 @@ static int scan_combined(int thr_id, struct work *work, uint32_t end, unsigned l
 	const bool full = end - start >= window;   /* a call cut short by the slice end is not timed */
 	const uint32_t count = std::min<uint32_t>(end - start, window);
 	uint32_t hits[NEB_MAX_HITS + 1], nhits = 0, evaluated = count;
+	if (nebwork_active()) {
+		struct timeval tn;
+		gettimeofday(&tn, NULL);
+		const double now = tn.tv_sec + 1e-6 * tn.tv_usec;
+		if (memcmp(cs->chdr, work->neb_header, sizeof(cs->chdr)) != 0) {
+			if (cs->chdr_t > 0) {
+				const double iv = now - cs->chdr_t;
+				cs->cjob = cs->cjob > 0 ? 0.75 * cs->cjob + 0.25 * iv : iv;
+			}
+			memcpy(cs->chdr, work->neb_header, sizeof(cs->chdr));
+			cs->chdr_t = now;
+		}
+	}
+	if (sparse) {
+		double budget = 0;
+		if (nebwork_active() && cs->crate_ev > 0) {
+			const double life = cs->cjob > 0 ? std::min(NEB_NATIVE_JOB_MAX, std::max(NEB_NATIVE_JOB_MIN,
+				NEB_NATIVE_JOB_MARGIN * cs->cjob)) : NEB_NATIVE_JOB_SECS;
+			budget = std::min(1.0, cs->crate_ev * life / (4294967296.0 / std::max(opt_n_threads, 1)));
+		}
+		if (budget > cs->cbudget || budget < 0.8 * cs->cbudget)
+			cs->cbudget = budget;
+		budget = cs->cbudget;
+		neb2t_scan_combined_set_min_frac(first_scan->h, budget);
+		int k0, k1;
+		neb2t_scan_combined_kmax(first_scan->h, second_scan->h, &k0, &k1);
+		if (cs->cmode == 2 && (k0 != cs->ckmax0 || k1 != cs->ckmax1)) {
+			if (cs->ckmax0)
+				gpulog(LOG_INFO, thr_id, "nebhash: walks up to %d / %d draws, nonce budget >= %.1f %%, job %.0f s",
+					k0, k1, 100.0 * budget, cs->cjob);
+			cs->ckmax0 = k0;
+			cs->ckmax1 = k1;
+		}
+	}
 	uint8_t header[80];
 	memcpy(header, work->neb_header, sizeof(header));
 	struct timeval c0, c1;
@@ -1130,8 +1185,13 @@ static int scan_combined(int thr_id, struct work *work, uint32_t end, unsigned l
 
 	if (sparse && count >= NEB_SPARSE_MIN / 4)
 		cs->cfrac = (double)evaluated / count;
+	gettimeofday(&c1, NULL);
+	if (sparse && full) {
+		const double sec = (c1.tv_sec - c0.tv_sec) + 1e-6 * (c1.tv_usec - c0.tv_usec);
+		if (sec > 0)
+			cs->crate_ev = cs->crate_ev > 0 ? 0.75 * cs->crate_ev + 0.25 * (evaluated / sec) : evaluated / sec;
+	}
 	if (cs->cmode == 0) {
-		gettimeofday(&c1, NULL);
 		const double sec = (c1.tv_sec - c0.tv_sec) + 1e-6 * (c1.tv_usec - c0.tv_usec);
 		if (!cs->csparse_ok)
 			cs->cmode = 1;

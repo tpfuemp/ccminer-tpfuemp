@@ -1102,6 +1102,11 @@ uint32_t submit_id_next(void)
 }
 
 /* Remember the difficulty this id carried; the work is gone by response time. */
+/* NEB native work protocol client, core/util.cpp */
+extern bool nebwork_active(void);
+extern bool nebwork_submit(struct stratum_ctx *sctx, const struct work *work, uint32_t nonce,
+	uint32_t sub_id, double sharediff);
+
 void submit_id_remember(uint32_t id, double diff)
 {
 	pthread_mutex_lock(&submit_id_lock);
@@ -1327,6 +1332,16 @@ static bool submit_upstream_work(CURL *curl, struct work *work)
 
 		// neb-pool/1: [login, job_id, extranonce2(hex), time(number), nonce(number)]
 		if (opt_algo == ALGO_NEBHASH && work->is_nebhash) {
+			if (nebwork_active()) {
+				/* NEB work protocol: Share / Submit frames (core/util.cpp) */
+				stratum.sharediff = work->sharediff[idnonce];
+				if (!nebwork_submit(&stratum, work, nonce, sub_id, stratum.sharediff)) {
+					applog(LOG_ERR, "submit_upstream_work: NEB work protocol send failed");
+					return false;
+				}
+				stratum.job.shares_count++;
+				return true;
+			}
 			char *xnonce2str = bin2hex(work->xnonce2, work->xnonce2_len);
 			stratum.sharediff = work->sharediff[idnonce];
 			submit_id_remember(sub_id, stratum.sharediff);
@@ -2106,8 +2121,11 @@ static bool stratum_gen_work(struct stratum_ctx *sctx, struct work *work)
 	work->pooln = sctx->pooln;
 
 	if (opt_algo == ALGO_NEBHASH) {
-		/* Only now advance the job's extranonce2 for the next work item. */
-		if (sctx->job.xnonce2)
+		/* Only now advance the job's extranonce2 for the next work item. The NEB
+		 * work protocol keeps the reference header (extranonce 0): its shares are
+		 * reportable only there, so a regen must give the same header and the
+		 * nonce cursor carries on (each job brings a new time_start). */
+		if (sctx->job.xnonce2 && !nebwork_active())
 			for (i = 0; i < (int)sctx->xnonce2_size && !++sctx->job.xnonce2[i]; i++);
 
 		memcpy(work->neb_header, neb_header, sizeof(neb_header));
@@ -4592,7 +4610,9 @@ void parse_arg(int key, char *arg)
 				strncasecmp(arg, "https://", 8) &&
 				strncasecmp(arg, "stratum+tcp://", 14) &&
 				strncasecmp(arg, "stratum+ssl://", 14) &&
-				strncasecmp(arg, "stratum+tcps://", 15))
+				strncasecmp(arg, "stratum+tcps://", 15) &&
+				strncasecmp(arg, "stratum+neb://", 14) &&
+				strncasecmp(arg, "stratum+nebs://", 15))
 			{
 				fprintf(stderr, "unknown protocol -- '%s'\n", arg);
 				show_usage_and_exit(1);
