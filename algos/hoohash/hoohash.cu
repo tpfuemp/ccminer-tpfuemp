@@ -53,16 +53,17 @@ static bool hoohash_check(int thr_id, const uint32_t* endiandata, const uint32_t
 	return vhash[7] <= ptarget[7] && fulltest(vhash, ptarget);
 }
 
+#define HOOHASH_DEFAULT_THROUGHPUT (1U << 20)   // best on GTX 1080 Ti and RTX 3060
+
 static uint32_t* d_hash[MAX_GPUS];
+static uint32_t* d_amb[MAX_GPUS];    // 1 + throughput words: the Q22 kernel's fallback list
 static bool init[MAX_GPUS] = { 0 };
 
 // launchers from cuda_hoohashv110.cu
 extern "C" void hoohash_setBlock(const void* endiandata);
 extern "C" void hoohash_gen_matrix(void);
-extern "C" void hoohash_cpu_hash(uint32_t threads, uint32_t startNonce, uint32_t* d_hash, uint32_t tpb);
+extern "C" bool hoohash_cpu_hash(uint32_t threads, uint32_t startNonce, uint32_t* d_hash, uint32_t* d_amb);
 extern "C" bool hoohash_device_selftest(int thr_id);
-
-#define HOOHASH_TPB 64u  // FP64-heavy: 64 threads/block
 
 extern "C" int scanhash_hoohash(int thr_id, struct work* work, uint32_t max_nonce, unsigned long* hashes_done)
 {
@@ -71,7 +72,7 @@ extern "C" int scanhash_hoohash(int thr_id, struct work* work, uint32_t max_nonc
 	const uint32_t first_nonce = pdata[19];
 	const int dev_id = device_map[thr_id];
 
-	uint32_t throughput = cuda_default_throughput(thr_id, 1U << 18); // 1<<18 default (FP64)
+	uint32_t throughput = cuda_default_throughput(thr_id, HOOHASH_DEFAULT_THROUGHPUT);
 	throughput &= 0xffffffc0u; // multiple of 64
 	if (init[thr_id])
 		throughput = min(throughput, max_nonce - first_nonce);
@@ -92,10 +93,11 @@ extern "C" int scanhash_hoohash(int thr_id, struct work* work, uint32_t max_nonc
 
 		// fail-closed: exits on a KAT mismatch
 		if (hoohash_device_selftest(thr_id))
-			gpulog(LOG_INFO, thr_id, "HoohashV110 self-test OK (real-block KAT on GPU and CPU + negative)");
+			gpulog(LOG_INFO, thr_id, "HoohashV110 self-test OK (real-block KAT on both GPU kernels and CPU, range diff, negative)");
 
 		// 16 words/entry: cuda_check_hash (cuda_checkhash_64) strides 64-byte slots.
 		CUDA_CALL_OR_RET_X(cudaMalloc(&d_hash[thr_id], 16 * sizeof(uint32_t) * throughput), 0);
+		CUDA_CALL_OR_RET_X(cudaMalloc(&d_amb[thr_id], sizeof(uint32_t) * ((size_t)throughput + 1)), 0);
 		cuda_check_cpu_init(thr_id, throughput);
 
 		init[thr_id] = true;
@@ -110,7 +112,10 @@ extern "C" int scanhash_hoohash(int thr_id, struct work* work, uint32_t max_nonc
 	cuda_check_cpu_setTarget(ptarget);
 
 	do {
-		hoohash_cpu_hash(throughput, pdata[19], d_hash[thr_id], HOOHASH_TPB);
+		if (!hoohash_cpu_hash(throughput, pdata[19], d_hash[thr_id], d_amb[thr_id])) {
+			gpulog(LOG_ERR, thr_id, "HoohashV110: kernel launch failed");
+			return -1;
+		}
 		cudaDeviceSynchronize();
 
 		*hashes_done = pdata[19] - first_nonce + throughput;
@@ -175,6 +180,7 @@ extern "C" void free_hoohash(int thr_id)
 
 	cudaDeviceSynchronize();
 	cudaFree(d_hash[thr_id]);
+	cudaFree(d_amb[thr_id]);
 	cuda_check_cpu_free(thr_id);
 	cudaDeviceSynchronize();
 	init[thr_id] = false;
@@ -196,6 +202,7 @@ static hoo_mat_t* s_htn_mat[MAX_GPUS];          // CPU matrix of the current job
 static uint8_t    s_htn_mat_seed[MAX_GPUS][32];
 static bool       s_htn_mat_ok[MAX_GPUS];
 static uint32_t*  d_htn_hash[MAX_GPUS];
+static uint32_t*  d_htn_amb[MAX_GPUS];          // 1 + throughput words: fallback list
 static bool       s_htn_init[MAX_GPUS];
 static uint64_t   s_htn_cursor[MAX_GPUS];
 static uint32_t   s_htn_sig[MAX_GPUS];
@@ -220,7 +227,7 @@ extern "C" void hoosat_ref_pow(const uint8_t prePow[32], int64_t ts, uint64_t no
 
 extern "C" bool hoosat_device_selftest(int thr_id);
 extern "C" void hoosat_setJob(const uint8_t prePow[32], int64_t ts);
-extern "C" void hoosat_cpu_hash(uint32_t threads, uint32_t startNonce, uint32_t nonceHi, uint32_t* d_hash, uint32_t tpb);
+extern "C" bool hoosat_cpu_hash(uint32_t threads, uint32_t startNonce, uint32_t nonceHi, uint32_t* d_hash, uint32_t* d_amb);
 
 // CPU check of one candidate. out = the PoW hash bytes; vhash = the same as LE words
 // (word 7 = MSW), which is the PoW value HTND compares with the target.
@@ -248,7 +255,7 @@ extern "C" int scanhash_hoosat(int thr_id, struct work* work, uint32_t max_nonce
 	const int dev_id = device_map[thr_id];
 	*hashes_done = 0;
 
-	uint32_t throughput = cuda_default_throughput(thr_id, 1U << 18);
+	uint32_t throughput = cuda_default_throughput(thr_id, HOOHASH_DEFAULT_THROUGHPUT);
 	throughput &= 0xffffffc0u;
 	if (!throughput) throughput = 64;
 
@@ -264,7 +271,7 @@ extern "C" int scanhash_hoosat(int thr_id, struct work* work, uint32_t max_nonce
 
 		// fail-closed: exits on a KAT mismatch
 		if (hoosat_device_selftest(thr_id))
-			gpulog(LOG_INFO, thr_id, "HoohashV110 (HTN) self-test OK (mainnet vector on GPU and CPU + negative)");
+			gpulog(LOG_INFO, thr_id, "HoohashV110 (HTN) self-test OK (mainnet vector on both GPU kernels and CPU, range diff, negative)");
 
 		s_htn_mat[thr_id] = (hoo_mat_t*)malloc(sizeof(hoo_mat_t));
 		if (!s_htn_mat[thr_id]) {
@@ -273,6 +280,7 @@ extern "C" int scanhash_hoosat(int thr_id, struct work* work, uint32_t max_nonce
 		}
 		s_htn_mat_ok[thr_id] = false;
 		CUDA_CALL_OR_RET_X(cudaMalloc(&d_htn_hash[thr_id], 16 * sizeof(uint32_t) * throughput), 0);
+		CUDA_CALL_OR_RET_X(cudaMalloc(&d_htn_amb[thr_id], sizeof(uint32_t) * ((size_t)throughput + 1)), 0);
 		cuda_check_cpu_init(thr_id, throughput);
 		s_htn_sig_set[thr_id] = false;   // the self-test left its own job in the device symbols
 		s_htn_init[thr_id] = true;
@@ -316,7 +324,10 @@ extern "C" int scanhash_hoosat(int thr_id, struct work* work, uint32_t max_nonce
 		n = (uint32_t)(0x100000000ULL - lo);   // stop at the 2^32 edge; the next call carries
 
 	cuda_check_cpu_setTarget(ptarget);
-	hoosat_cpu_hash(n, lo, hi, d_htn_hash[thr_id], HOOHASH_TPB);
+	if (!hoosat_cpu_hash(n, lo, hi, d_htn_hash[thr_id], d_htn_amb[thr_id])) {
+		gpulog(LOG_ERR, thr_id, "Hoosat: kernel launch failed");
+		return -1;
+	}
 	cudaDeviceSynchronize();
 
 	*hashes_done = n;
@@ -354,6 +365,7 @@ extern "C" void free_hoosat(int thr_id)
 
 	cudaDeviceSynchronize();
 	cudaFree(d_htn_hash[thr_id]);
+	cudaFree(d_htn_amb[thr_id]);
 	cuda_check_cpu_free(thr_id);
 	free(s_htn_mat[thr_id]);
 	s_htn_mat[thr_id] = NULL;
