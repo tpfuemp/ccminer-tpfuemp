@@ -39,6 +39,11 @@ void neb2t_scan_combined_set_kmax(neb2t_scan *first, int kmax);
 // Least share of the nonces the combined sparse scan evaluates (caps are raised to reach it): a caller whose nonce
 // space per job is limited sets it so the space lasts the job; 0 = caps by cost alone.
 void neb2t_scan_combined_set_min_frac(neb2t_scan *first, double frac);
+// Builds the pair digests of both models if not yet built (the first combined sparse scan of a model does it too).
+#define NEB2T_PAIRS 1
+int neb2t_scan_combined_prepare(neb2t_scan *first, neb2t_scan *second);
+// Active draws up to which the model's digest is precomputed: 2 once its pair digests are built, else 1.
+int neb2t_scan_direct_draws(const neb2t_scan *s);
 // The active flags of the current model: bit s % 32 of word s / 32 is set when sample s has a non-zero gradient.
 const uint32_t *neb2t_scan_flags(const neb2t_scan *s);
 

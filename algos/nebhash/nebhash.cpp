@@ -959,12 +959,19 @@ static bool combined_selftest(int thr_id, neb2t_scan *first, neb2t_scan *second,
 	 * ticket - 1; skipped nonces evaluate nothing; over NEB_ST_CSRANGE nonces at an all-ones bound, hits and
 	 * evaluated equal the CPU count. Every launch shape pair. NEBHASH_SELFTEST_FAULT=8 / 9 break the ticket - 1 and
 	 * count legs. A pair with nothing to walk is not tested and keeps the table scan. cs_ran: CUDA ran (a failure
-	 * goes to the gate); cs_cpu: the CPU reference ran (a failure only keeps the table scan). */
+	 * goes to the gate); cs_cpu: the CPU reference ran (a failure only keeps the table scan). With pair digests
+	 * (a model's digest precomputed up to D = 2 active draws) the keys with no walk that use a pair digest are a
+	 * class of their own (4), so they are always among the tested tickets. */
 	bool cs_ran = true, cs_cpu = true, cs_tickets = true, cs_skip = true, cs_range = true;
-	std::vector<uint32_t> cls[4];
+	std::vector<uint32_t> cls[5];
 	neb2t_scan_combined_set_kmax(first, NEB_NB);
 	uint32_t in_range = 0;
-	if (ran && leg1 && leg2 && leg3) {
+	if (ran && leg1 && leg2 && leg3 && neb2t_scan_combined_prepare(first, second) != 0) {
+		cs_ran = false;
+		selftest_cuda_fault();
+	}
+	if (ran && leg1 && leg2 && leg3 && cs_ran) {
+		const int D0 = neb2t_scan_direct_draws(first), D1 = neb2t_scan_direct_draws(second);
 		const uint32_t cs0 = start + NEB_ST_N;
 		const uint32_t *f0 = neb2t_scan_flags(first), *f1 = neb2t_scan_flags(second);
 		const uint32_t n0 = g_datasets[work->neb_slot].n, n1 = g_datasets[work->neb_second_slot].n;
@@ -981,17 +988,19 @@ static bool combined_selftest(int thr_id, neb2t_scan *first, neb2t_scan *second,
 				k0 += (f0[s0 >> 5] >> (s0 & 31)) & 1;
 				k1 += (f1[s1 >> 5] >> (s1 & 31)) & 1;
 			}
-			const int c = k0 <= 1 && k1 <= 1 ? 1 : k1 <= 1 ? 2 : k0 <= 1 ? 3 : 0;
+			int c = k0 <= D0 && k1 <= D1 ? 1 : k1 <= D1 ? 2 : k0 <= D0 ? 3 : 0;
+			if (c == 1 && (k0 == 2 || k1 == 2))
+				c = 4;
 			if (c && i < NEB_ST_CSRANGE)
 				in_range++;
-			if (cls[c].size() < (c == 1 ? 4u : c == 0 ? 2u : 8u))
+			if (cls[c].size() < (c == 1 || c == 4 ? 4u : c == 0 ? 2u : 8u))
 				cls[c].push_back(cs0 + i);
 		}
 	}
 	const bool cs_tested = !cls[2].empty() || !cls[3].empty();
 	if (cs_tested) {
 		std::vector<uint32_t> sel;
-		for (int c = 1; c < 4; c++)
+		for (int c = 1; c < 5; c++)
 			sel.insert(sel.end(), cls[c].begin(), cls[c].end());
 		std::vector<std::array<uint8_t, 32>> tk(sel.size());
 		int cbad = 0;
