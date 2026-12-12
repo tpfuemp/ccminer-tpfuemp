@@ -197,14 +197,10 @@ static __device__ __forceinline__ uint32_t transpose16_step(uint32_t bits, unsig
 #else
 #define NEB2T_GROUPED(b) true
 #endif
-// Linear outputs table in the sparse walks (an output owned by one draw takes that sample's precomputed lane sums):
-// sm_6x only. GTX 1080 Ti sparse scan x1.01-1.07; RTX 3060 x0.96-1.03 (its serial per-layer staging loop pays the
-// ownership test and the table reads for every output), so newer arches keep the summed path.
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 700
+// Linear outputs table in the sparse walks (an output owned by one draw takes that sample's precomputed lane sums).
+// sm_6x reads it in the warp-0 ballot pass; newer arches in the last warp, one lane per output, beside the serial
+// active-list pass.
 #define NEB2T_LTAB 1
-#else
-#define NEB2T_LTAB 0
-#endif
 // Linear layer as linear_layer_pairs for walks with at most 4 active draws (FEW kernels): the error bytes of the draws
 // with a non-zero error in the layer are packed into one word per output (pk, shared) and their inputs into one word
 // per column, one dp4a per output and column instead of four. Exact: the other draws' errors are zero.
@@ -426,15 +422,32 @@ __global__ void NEB_TABLE_BOUNDS table_kernel(const uint8_t *__restrict__ rows, 
     for (int o = 0; o < plan.cout[tid]; o++) {
       const int32_t *d = S + plan.sh_d[tid] + 4 * o;
       const uint32_t db = draw_bits(d);
-      if (lt && __popc(db) == 1) {
-        const uint32_t *t = ltab + (size_t)idx[__ffs(db) - 1] * plan.ltrow + 8 * (plan.lt[tid] + o);
-        for (int k = 0; k < 8; k++) atomicAdd(&lsum[k], __ldg(&t[k]));
-        continue;
-      }
+      if (lt && __popc(db) == 1) continue;  // the table pass below
       if ((d[0] | d[1] | d[2] | d[3]) != 0) active[tid][count++] = o;
       dmask[tid] |= db;
     }
     active_count[tid] = count;
+  }
+  if (lt && tid >= NT - 32) {
+    const int lane = tid & 31;
+    uint32_t acc[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    bool any = false;
+    for (int i = 0; i < plan.nlayers; i++) {
+      if (plan.kind[i] != LINEAR || lane >= plan.cout[i]) continue;
+      const uint32_t db = draw_bits(S + plan.sh_d[i] + 4 * lane);
+      if (__popc(db) != 1) continue;
+      const uint32_t *t = ltab + (size_t)idx[__ffs(db) - 1] * plan.ltrow + 8 * (plan.lt[i] + lane);
+#pragma unroll
+      for (int k = 0; k < 8; k++) acc[k] += __ldg(&t[k]);
+      any = true;
+    }
+    if (__any_sync(0xffffffffu, any)) {
+#pragma unroll
+      for (int k = 0; k < 8; k++) {
+        const uint32_t v = warp_sum(acc[k]);
+        if (lane == 0) lsum[k] += v;
+      }
+    }
   }
 #endif
   // the channel masks: warps 1.. while warp 0 compacts the linear errors; a one-warp block does both in turn
@@ -1322,14 +1335,14 @@ static int build(neb2t_scan *s, const int8_t *weights) {
   }
   TRY(cudaMemcpy(s->d_flags, tb.flags.data(), tb.flags.size() * 4, cudaMemcpyHostToDevice));
   TRY(cudaMemcpy(s->d_dig, tb.dig.data(), tb.dig.size() * 4, cudaMemcpyHostToDevice));
-  if (s->sm6x && s->ltab_words != tb.ltab.size()) {  // used by the sm_6x walks only (NEB2T_LTAB)
+  if (s->ltab_words != tb.ltab.size()) {
     cudaFree(s->d_ltab);
     s->d_ltab = NULL;
     s->ltab_words = 0;
     TRY(cudaMalloc(&s->d_ltab, tb.ltab.size() * 4));
     s->ltab_words = tb.ltab.size();
   }
-  if (s->sm6x) TRY(cudaMemcpy(s->d_ltab, tb.ltab.data(), tb.ltab.size() * 4, cudaMemcpyHostToDevice));
+  TRY(cudaMemcpy(s->d_ltab, tb.ltab.data(), tb.ltab.size() * 4, cudaMemcpyHostToDevice));
   if (tb.rows.size() != s->d_rows_bytes) {
     cudaFree(s->d_rows);
     s->d_rows = NULL;
