@@ -171,6 +171,17 @@ static __device__ __forceinline__ uint64_t fx_exp(int64_t z, int& k)
 	return ((uint64_t)c_fx_exp2[i] * a + 0x40000000ull) >> 31;  // Q31
 }
 
+// Bit patterns of the reference's constants. Non-negative doubles order like their bit patterns,
+// so these compares are exact and stay off the FP64 pipe (1/64 rate on sm_86).
+#define FX_B_066  0x3FE51EB851EB851Full   // 0.66
+#define FX_B_033  0x3FD51EB851EB851Full   // 0.33
+#define FX_B_025  0x3FD0000000000000ull
+#define FX_B_050  0x3FE0000000000000ull
+#define FX_B_075  0x3FE8000000000000ull
+#define FX_B_100  0x3FF0000000000000ull
+#define FX_B_2P20 0x4130000000000000ll    // 2^20; compared signed, y may be negative
+static __device__ __forceinline__ uint64_t fx_bits(double d) { return (uint64_t)__double_as_longlong(d); }
+
 // The whole heavy term T(input) * v * 1234 as Q22 (mod 2^32) plus its error bound in HALF Q22 units.
 // Returns false when the fast path does not apply (caller uses the exact double path).
 // input: the reference's x (exact double); kv = v * 1234.
@@ -179,38 +190,48 @@ static __device__ __forceinline__ bool fx_term(double x, uint32_t kv, uint32_t& 
 	const double u = (x * 0.000001) / 8.0;
 	const double f1 = u - floor(u);
 	const double tt = f1 + f1;
-	const double f2 = (tt >= 1.0) ? (tt - 1.0) : tt;
+	const double f2 = (fx_bits(tt) >= FX_B_100) ? (tt - 1.0) : tt;
 	const double d = 1.0 + f2;
+	const uint64_t b2 = fx_bits(f2), b1 = fx_bits(f1);
 	double y;
-	if (f2 < 0.25) y = x + d; else if (f2 < 0.5) y = x - d; else if (f2 < 0.75) y = x * d; else y = x / d;
-	if (!(y >= 1048576.0)) return false;
-	if (f1 >= 0.66) {   // High: 1/sqrt(|y|+1) * kv; |y| >= 2^20 so the term is < 18.1
-		const double yd = y + 1.0;
-		const float r = rsqrtf((float)yd);
+	if (b2 < FX_B_025) y = x + d; else if (b2 < FX_B_050) y = x - d; else if (b2 < FX_B_075) y = x * d; else y = x / d;
+	const uint64_t yb = fx_bits(y);
+	if ((long long)yb < FX_B_2P20) return false;
+	// The chain stays in FP64: each op is one instruction there, and an exact integer emulation
+	// (harness q22/fx_step2_rejected.cuh, bit-exact) costs 20-70 ALU instructions per op on a
+	// kernel that is issue-bound, not FP64-bound: measured -9 % PEPEPOW on sm_86 (plan item 29).
+	const bool hi = b1 >= FX_B_066, med = b1 < FX_B_033;
+	if (hi) {   // High: 1/sqrt(|y|+1) * kv; y >= 2^20 so the term is < 18.1
+		// float(y) by truncating the double's bits (rel < 2^-23), then + 1.0f (2^-24): < 2^-22.4,
+		// 2^-23.4 after the sqrt; + rsqrtf <= 2 ulp (2^-22) + two float muls 2^-23: < 2^-20
+		const uint32_t fb = ((uint32_t)((yb >> 52) - 1023u + 127u) << 23) | (uint32_t)((yb >> 29) & 0x7FFFFFu);
+		const float r = rsqrtf(__int_as_float((int)fb) + 1.0f);
 		const float tf = r * (float)kv * 4194304.0f;     // < 7.6e7, exact range for a float->uint
 		q = __float2uint_rn(tf);
-		// rel: float(y+1) 2^-24 (-> 2^-25 after sqrt), rsqrtf <= 2 ulp (2^-22), two float muls 2^-23: < 2^-20
 		eh = 2u * ((q >> 20) + 1u) + 1u;
 		return true;
 	}
 	int64_t s, c;
 	if (!fx_sincos_big(y, s, c)) return false;
-	if (f1 < 0.33) {    // Medium: exp(s + c) * kv
+	if (med) {    // Medium: exp(s + c) * kv
 		int k;
 		const uint64_t e = fx_exp(s + c, k);
 		const uint64_t pr = e * kv;                       // Q31 * int, < 2^47
 		const int sh = 9 - k;                             // Q31 -> Q22, times 2^k (k in [-3, 2])
 		q = (uint32_t)((pr + (1ull << (sh - 1))) >> sh);
-		// rel err <= exp impl + |dz| (dz <= 2 * FX_SC_ERR); computed in double: cheap, once per term
-		const double rel = FX_EXP_REL + 2.0 * FX_SC_ERR;
-		eh = 2u * (uint32_t)((double)(pr >> sh) * rel + 1.0) + 1u;
+		// rel err <= exp impl + |dz| (dz <= 2 * FX_SC_ERR). floor(a * R / 2^40) >= floor(a * rel)
+		// with R = ceil(rel * 2^40) (a = pr >> sh < 2^40, R < 2^12: no overflow)
+		const uint64_t R = (uint64_t)((FX_EXP_REL + 2.0 * FX_SC_ERR) * 1099511627776.0) + 1u;
+		eh = 2u * (uint32_t)((((pr >> sh) * R) >> 40) + 1u) + 1u;
 		return true;
 	}
-	// Intermediate: sin^2 * kv. |s^2 - true^2| <= 2 FX_SC_ERR + 2^-30 (abs, value <= 1)
+	// Intermediate: sin^2 * kv. |s^2 - true^2| <= 2 FX_SC_ERR + 2^-30 (abs, value <= 1);
+	// bound kv * that * 2^22 as floor(kv * RI / 2^32) with RI = ceil(that * 2^22 * 2^32)
 	const uint64_t as = (uint64_t)(s < 0 ? -s : s);
 	const uint64_t s2 = (as * as + 0x40000000ull) >> 31;   // Q31
 	const uint64_t pr = s2 * kv;
 	q = (uint32_t)((pr + 256u) >> 9);
-	eh = 2u * (uint32_t)((double)kv * (2.0 * FX_SC_ERR + 9.313225746154785e-10 /* 2^-30 */) * 4194304.0 + 1.0) + 1u;
+	const uint64_t RI = (uint64_t)((2.0 * FX_SC_ERR + 9.313225746154785e-10 /* 2^-30 */) * 4194304.0 * 4294967296.0) + 1u;
+	eh = 2u * (uint32_t)((((uint64_t)kv * RI) >> 32) + 1u) + 1u;
 	return true;
 }

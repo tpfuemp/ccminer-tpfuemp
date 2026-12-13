@@ -219,8 +219,19 @@ __global__ void HOOHASH_GPU_HASH_BOUNDS hoohash_gpu_hash(uint32_t threads, uint3
 #define HOO_Q22_B     85899345u   // floor(0.02 * 1024 * 2^22)
 #define HOO_Q22_SLACK 2u
 #define HOO_Q22_TPB   128u        // 16 KB shared table per block
-#define HOO_Q22_WAIT  14          // heavy phase once this many lanes wait
-#define HOO_Q22_BURST 8           // cheap steps per pass while no lane waits
+#define HOO_Q22_WAIT  10          // heavy phase once this many lanes wait
+#define HOO_Q22_BURST 16          // cheap steps per pass while no lane waits
+
+// Blocks/SM as the 16 KB table allows: 6 on sm_6x (96 KB), 5 on sm_80+ (100 KB, 1 KB
+// reserved per block). Uncapped, the HTN kernel takes 98 registers = 4 blocks/SM.
+// sm_75 (64 KB) is held at 4 by shared memory anyway.
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ < 700)
+#define HOO_Q22_BOUNDS __launch_bounds__(HOO_Q22_TPB, 6)
+#elif defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 800)
+#define HOO_Q22_BOUNDS __launch_bounds__(HOO_Q22_TPB, 5)
+#else
+#define HOO_Q22_BOUNDS
+#endif
 
 // sw <= 0.02 decision; flags the nonce if P is within the bound of HOO_Q22_B or of the
 // wrap. E == 0: all terms were 0, P is exact.
@@ -244,7 +255,7 @@ static __device__ __forceinline__ void hoo_q22_row_end(uint32_t& P, uint32_t& E,
 
 // Ambiguous nonces are appended to ambList[1..], count in ambList[0] (zeroed by the host).
 template <bool HTN>
-__global__ void hoohash_q22_hash(uint32_t threads, uint32_t startNonce,
+__global__ void HOO_Q22_BOUNDS hoohash_q22_hash(uint32_t threads, uint32_t startNonce,
 	uint32_t* outputHash, uint32_t nonceHi, uint32_t* ambList)
 {
 	__shared__ uint32_t s_tab[4096];
