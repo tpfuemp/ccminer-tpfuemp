@@ -51,9 +51,10 @@ again by `hoohash_gpu_hash`, the exact double scan, so every digest is the refer
 The init self-test checks the published vector through both kernels and compares them
 over 4133 nonces of one job, which must include re-hashed nonces.
 
-`--benchmark -a hoohash`, release 2026.12 -> this version: RTX 3060 1296 -> 6022 kH/s,
-GTX 1080 Ti 2643 -> 6778 kH/s. `-a hoosat --benchmark` stops at every find and is not a
-rate measurement.
+`--benchmark -a hoohash`, release 2026.12 -> this version: RTX 3060 1296 -> ~8200 kH/s,
+GTX 1080 Ti 2643 -> ~8600 kH/s. `-a hoosat --benchmark` reads about the same (~8.3 / ~8.6
+MH/s): after a find, the next call checks the rest of the launch instead of hashing it
+again, and only whole launches count toward the rate.
 
 ## Hoosat Network (`-a hoosat`, alias `htn`)
 
@@ -89,4 +90,6 @@ from a scan interrupted by a new job is still submitted.
 Live-validated on an HTN pool (45 min each): RTX 3060 ~1.32 MH/s, accepted 19/19;
 GTX 1080 Ti ~2.35 MH/s, accepted 25/25; 0 rejects. With the integer scan: RTX 3060
 ~5.5 MH/s (4/4 in 5 min), GTX 1080 Ti ~5.5 MH/s (8/8 in 15 min); PEPEPOW on zpool
-~6.1 MH/s on both cards, 190/190 and 230/230; 0 rejects.
+~6.1 MH/s on both cards, 190/190 and 230/230; 0 rejects. Current version: PEPEPOW on
+zpool RTX 3060 ~8.1 MH/s (76/76), GTX 1080 Ti ~8.8 MH/s (204/206, two stale across a
+job switch); HTN RTX 3060 3/3 in 8 min, GTX 1080 Ti ~8.4 MH/s, 16/16 in 30 min.

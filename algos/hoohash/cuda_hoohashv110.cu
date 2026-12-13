@@ -2,7 +2,7 @@
  * HoohashV110 (PEPEPOW) - CUDA device kernels + launchers.
  *
  * The 64x64 matrix and its matdiv*v table depend only on the nonce-zeroed header, so
- * they are generated once per scan call (hoohash_gen_matrix).
+ * they are generated once per header (hoohash_gen_matrix keeps them while it repeats).
  *
  * Mining (hoo_scan): hoohash_q22_hash scans in fixed point with an error bound and lists
  * the nonces it cannot decide exactly; hoohash_gpu_hash, the exact double scan, re-hashes
@@ -73,14 +73,35 @@ __global__ void hoosat_gen_matrix_kernel()
 	}
 }
 
+// The matrix in d_hoo_matrix depends only on the header with the nonce zeroed. The mining
+// path keys it per device by those 76 bytes; any other generation (self-tests, HTN jobs)
+// and a device reset (hoohash_forget_matrix) clear the key, so the next call regenerates.
+static uint8_t s_mat_key[MAX_GPUS][76];
+static bool    s_mat_ok[MAX_GPUS];
+
+static int hoo_dev(void)
+{
+	int d = 0;
+	cudaGetDevice(&d);
+	return d;
+}
+
+static void hoo_mat_forget(void)
+{
+	const int d = hoo_dev();
+	if (d >= 0 && d < MAX_GPUS) s_mat_ok[d] = false;
+}
+
 static void hoohash_gen_all(void)
 {
+	hoo_mat_forget();
 	hoohash_gen_matrix_kernel<<<1, 1>>>();
 	hoohash_tab_kernel<<<64, 64>>>();
 }
 
 static void hoosat_gen_all(void)
 {
+	hoo_mat_forget();
 	hoosat_gen_matrix_kernel<<<1, 1>>>();
 	hoohash_tab_kernel<<<64, 64>>>();
 }
@@ -100,6 +121,14 @@ static __device__ __forceinline__ uint8_t hoo_nibble(const uint64_t w[4], int j)
 {
 	const uint64_t x = j < 16 ? w[0] : j < 32 ? w[1] : j < 48 ? w[2] : w[3];
 	return (uint8_t)((x >> (60 - 4 * (j & 15))) & 0xF);
+}
+
+// Q22 scan: nibbles j.. of the current word, next one in the top 4 bits. Call after j
+// changed by +1 or was reset to 0; the word is selected only every 16 steps.
+static __device__ __forceinline__ void hoo_nib_next(const uint64_t w[4], int j, uint64_t& cur)
+{
+	if (j & 15) cur <<= 4;
+	else cur = j == 0 ? w[0] : j == 16 ? w[1] : j == 32 ? w[2] : w[3];
 }
 
 // firstPass of one nonce and nonceMod.
@@ -277,10 +306,11 @@ __global__ void HOO_Q22_BOUNDS hoohash_q22_hash(uint32_t threads, uint32_t start
 	int i = live ? 0 : 64, j = 0;
 	uint32_t P = 0, E = 0, pend = 0;
 	bool low = true, amb = false;
+	uint64_t cur = nw[0];   // hoo_nib_next state: nibble j in bits 63..60
 
 	for (;;) {
 		const bool done = (i >= 64);
-		uint32_t v = done ? 0 : hoo_nibble(nw, j);
+		uint32_t v = done ? 0 : (uint32_t)(cur >> 60);
 		const bool needT = !done && v != 0 && low;
 		const unsigned mT = __ballot_sync(lanes, needT);
 		const unsigned mC = __ballot_sync(lanes, !done && !needT);
@@ -299,6 +329,7 @@ __global__ void HOO_Q22_BOUNDS hoohash_q22_hash(uint32_t threads, uint32_t start
 				E += eh;
 				hoo_q22_decide(P, E, low, amb);
 				if (++j == 64) hoo_q22_row_end(P, E, i, j, pend, scaled, amb);
+				hoo_nib_next(nw, j, cur);
 			}
 		} else if (!done && !needT) {
 			#pragma unroll 1
@@ -310,7 +341,8 @@ __global__ void HOO_Q22_BOUNDS hoohash_q22_hash(uint32_t threads, uint32_t start
 					hoo_q22_row_end(P, E, i, j, pend, scaled, amb);
 					if (i >= 64) break;
 				}
-				v = hoo_nibble(nw, j);
+				hoo_nib_next(nw, j, cur);
+				v = (uint32_t)(cur >> 60);
 				if (low && v) break;   // the next step is heavy
 			}
 		}
@@ -345,9 +377,24 @@ extern "C" void hoohash_setBlock(const void* endiandata)
 	cudaMemcpyToSymbol(c_hoohash_header, endiandata, 80, 0, cudaMemcpyHostToDevice);
 }
 
-extern "C" void hoohash_gen_matrix(void)
+// endiandata = the header just passed to hoohash_setBlock.
+// The device memory was reset or freed: the cached matrix is gone.
+extern "C" void hoohash_forget_matrix(void)
 {
+	hoo_mat_forget();
+}
+
+extern "C" void hoohash_gen_matrix(const void* endiandata)
+{
+	const int d = hoo_dev();
+	const bool keyed = d >= 0 && d < MAX_GPUS;
+	if (keyed && s_mat_ok[d] && memcmp(s_mat_key[d], endiandata, 76) == 0)
+		return;
 	hoohash_gen_all();
+	if (keyed) {
+		memcpy(s_mat_key[d], endiandata, 76);
+		s_mat_ok[d] = true;
+	}
 }
 
 extern "C" bool hoohash_cpu_hash(uint32_t threads, uint32_t startNonce, uint32_t* d_hash, uint32_t* d_amb)
