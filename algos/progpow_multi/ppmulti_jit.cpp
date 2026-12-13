@@ -124,7 +124,9 @@ std::string gen_progpowloop(const pp_params& p, uint64_t period)
             const uint32_t src1 = src_rnd % (uint32_t)p.num_regs;
             uint32_t src2 = src_rnd / (uint32_t)p.num_regs;
             if (src2 >= src1) ++src2;
-            const uint32_t sel1 = st.next_rng();
+            const uint32_t selector = st.next_rng();
+            // ProgPoW 0.9.2 numbers clz and popcount before addition.
+            const uint32_t sel1 = p.seal_mode == PP_SEAL_ZANO ? selector % 11 + 9 : selector;
             const uint32_t dst = st.next_dst();
             const uint32_t sel2 = st.next_rng();
             s << "    // math " << i << "\n";
@@ -146,15 +148,17 @@ std::string gen_progpowloop(const pp_params& p, uint64_t period)
 }
 
 // Emit the keccak seal snippet for the device kernel. `indent` prefixes each line.
-// `off` is the state fill offset (10 = seed phase, 16 = final phase).
+// `off` is the state fill offset (seed 10; final 16, Zano 18).
 std::string gen_seal(const pp_params& p, const char* indent, int off)
 {
     std::stringstream s;
     if (p.seal_mode == PP_SEAL_SEEDWORDS)
         s << indent << "for (int i = " << off << "; i < 25; ++i) state[i] = sw[i - " << off << "];\n";
-    else  // PP_SEAL_VANILLA: zero the fill range, then set the two padding words.
+    else  // zero the fill range; VANILLA then sets two padding words, ZANO none
     {
         s << indent << "for (int i = " << off << "; i < 25; ++i) state[i] = 0u;\n";
+        if (p.seal_mode == PP_SEAL_ZANO)
+            return s.str();
         if (off == 10)
             s << indent << "state[10] = 0x00000001u; state[18] = 0x80008081u;\n";
         else
@@ -199,7 +203,8 @@ std::string gen_device_entry(const pp_params& p)
       << "    __syncthreads();\n\n";
 
     // Initial keccak seed for this thread's own nonce.
-    s << "    uint32_t state2[8];\n";
+    const bool zano = p.seal_mode == PP_SEAL_ZANO;
+    s << (zano ? "    uint32_t state2[2];\n" : "    uint32_t state2[8];\n");
     s << "    {\n";
     s << "        uint32_t state[25];\n";
     s << "        #pragma unroll\n";
@@ -208,8 +213,11 @@ std::string gen_device_entry(const pp_params& p)
     s << "        state[9] = (uint32_t)(nonce >> 32);\n";
     s << gen_seal(p, "        ", 10);
     s << "        keccak_f800(state);\n";
-    s << "        #pragma unroll\n";
-    s << "        for (int i = 0; i < 8; ++i) state2[i] = state[i];\n";
+    if (zano)
+        s << "        state2[0] = cuda_swab32(state[1]); state2[1] = cuda_swab32(state[0]);\n";
+    else
+        s << "        #pragma unroll\n"
+          << "        for (int i = 0; i < 8; ++i) state2[i] = state[i];\n";
     s << "    }\n\n";
 
     s << "    uint32_t digest[8];\n";
@@ -226,12 +234,24 @@ std::string gen_device_entry(const pp_params& p)
     s << "        #pragma unroll\n";
     s << "        for (int i = 0; i < PROGPOW_REGS; ++i) FNV1A(digest_lane, mix[i]);\n\n";
     s << "        uint32_t dt[8];\n";
-    s << "        #pragma unroll\n";
-    s << "        for (int i = 0; i < 8; ++i) dt[i] = FNV_OFFSET_BASIS;\n";
-    s << "        for (int i = 0; i < PROGPOW_LANES; i += 8)\n";
-    s << "            #pragma unroll\n";
-    s << "            for (int j = 0; j < 8; ++j)\n";
-    s << "                FNV1A(dt[j], __shfl_sync(0xFFFFFFFFu, digest_lane, i + j, PROGPOW_LANES));\n\n";
+    if (zano)
+    {
+        // Fold lane j with lane j + 8, then gather lanes 0..7 (same FNV order).
+        s << "        const uint32_t other = __shfl_xor_sync(0xFFFFFFFFu, digest_lane, 8, PROGPOW_LANES);\n"
+          << "        const uint32_t folded = fnv1a_d(fnv1a_d(FNV_OFFSET_BASIS, digest_lane), other);\n"
+          << "        #pragma unroll\n"
+          << "        for (int j = 0; j < 8; ++j)\n"
+          << "            dt[j] = __shfl_sync(0xFFFFFFFFu, folded, j, PROGPOW_LANES);\n\n";
+    }
+    else
+    {
+        s << "        #pragma unroll\n";
+        s << "        for (int i = 0; i < 8; ++i) dt[i] = FNV_OFFSET_BASIS;\n";
+        s << "        for (int i = 0; i < PROGPOW_LANES; i += 8)\n";
+        s << "            #pragma unroll\n";
+        s << "            for (int j = 0; j < 8; ++j)\n";
+        s << "                FNV1A(dt[j], __shfl_sync(0xFFFFFFFFu, digest_lane, i + j, PROGPOW_LANES));\n\n";
+    }
     s << "        if (h == lane_id)\n";
     s << "            #pragma unroll\n";
     s << "            for (int i = 0; i < 8; ++i) digest[i] = dt[i];\n";
@@ -239,11 +259,21 @@ std::string gen_device_entry(const pp_params& p)
 
     // Final keccak for this thread's nonce.
     s << "    uint32_t state[25];\n";
-    s << "    #pragma unroll\n";
-    s << "    for (int i = 0; i < 8; ++i) state[i] = state2[i];\n";
-    s << "    #pragma unroll\n";
-    s << "    for (int i = 8; i < 16; ++i) state[i] = digest[i - 8];\n";
-    s << gen_seal(p, "    ", 16);
+    if (zano)
+    {
+        s << "    for (int i = 0; i < 8; ++i) state[i] = header[i];\n"
+          << "    state[8] = state2[0]; state[9] = state2[1];\n"
+          << "    for (int i = 0; i < 8; ++i) state[10 + i] = digest[i];\n";
+        s << gen_seal(p, "    ", 18);
+    }
+    else
+    {
+        s << "    #pragma unroll\n"
+          << "    for (int i = 0; i < 8; ++i) state[i] = state2[i];\n"
+          << "    #pragma unroll\n"
+          << "    for (int i = 8; i < 16; ++i) state[i] = digest[i - 8];\n";
+        s << gen_seal(p, "    ", 16);
+    }
     s << "    keccak_f800(state);\n\n";
     s << "    const uint64_t res = ((uint64_t)cuda_swab32(state[0]) << 32) | cuda_swab32(state[1]);\n";
     s << "    if (res > target) return;\n\n";

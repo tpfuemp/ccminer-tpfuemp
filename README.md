@@ -110,6 +110,7 @@ Select with `-a <name>`. Common aliases are shown in parentheses.
 | `penta` | Pentablake (5× Blake-512) |
 | `phi` (`phi1612`) | PHI1612 (BHCoin) |
 | `polytimos` | Polytimos |
+| `progpowz` | ProgPoWZ (Zano), EthProxy |
 | `quark` | Quark |
 | `qubit` | Qubit |
 | `rinhash` | RinHash (Blake3 + Argon2d + SHA3-256) |
@@ -242,6 +243,19 @@ the HTTP path, the host name is then not checked. Under Schannel (Windows),
 instead. `--no-strict-ssl` skips certificate and host name verification for
 stratum TLS and HTTPS mining RPC; the server identity is then unchecked.
 Requires libcurl 7.18.2 or newer.
+
+ProgPoWZ (Zano)
+---------------
+
+Use the TCP EthProxy endpoint of a Zano pool or a Zano node's mining server.
+Jobs must include a block height so the miner can select the correct ProgPoWZ
+program.
+Log in with a Zano wallet address (`ZANO_WALLET.WORKER`): a pool may drop the
+connection without an error for an `@alias` (WoolyPooly does).
+
+```sh
+./ccminer -a progpowz -o stratum+tcp://POOL_HOST:PORT -u ZANO_WALLET.WORKER -p x
+```
 
 Monitoring and control
 ----------------------

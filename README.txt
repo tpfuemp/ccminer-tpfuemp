@@ -99,6 +99,7 @@ its command line interface and options.
                           phi / phi1612       PHI1612 (BHCoin)
                           polytimos           Polytimos
                           power2b             yespower-b2b (MicroBitcoin)
+                          progpowz            ProgPoWZ (Zano), EthProxy
                           quark               Quark
                           qubit               Qubit
                           rinhash             RinHash (Blake3 + Argon2d + SHA3-256)
