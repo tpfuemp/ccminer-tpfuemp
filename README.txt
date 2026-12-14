@@ -1,5 +1,5 @@
 
-ccminer-tpfuemp 2026.12   "NEB 1.1.0 combined ticket, VerusHash 2.3, --no-strict-ssl"
+ccminer-tpfuemp 2026.12.1 "progpowz, NEB node protocol, faster hoohash"
 ---------------------------------------------------------------
 
 Donation addresses and contributor credits are in CREDITS.txt.
@@ -336,6 +336,31 @@ Toolkit, use the upstream project instead -- it retains that wider hardware and
 toolkit range: https://github.com/tpruvot/ccminer
 
 >>> RELEASE HISTORY <<<
+  Dec. 14th 2026 ccminer-tpfuemp 2026.12.1
+
+                  New algorithms
+                    progpowz   ProgPoWZ (Zano) over EthProxy; log in
+                               with a wallet address
+
+                  New features
+                    nebhash    NEB node work protocol client
+                               (stratum+neb://, stratum+nebs:// over
+                               TLS), e.g. AriaPool
+
+                  Performance
+                    hoohash    fixed-point scan with exact fallback,
+                               bit-exact, -a hoohash and -a hoosat:
+                               RTX 3060 x4.6, GTX 1080 Ti x2.6, then
+                               +18-35 % (integer FP64 fast path, launch
+                               bounds) and +4-7 % (nibble shift register)
+                    nebhash    combined sparse scan: cost caps, faster
+                               walks, pair digests, linear outputs
+                               table; pool models up to x1.68 per step
+
+                  Fixes
+                    hoosat     --benchmark reports the real rate; a
+                               find no longer recomputes the launch
+
   Dec. 8th 2026 ccminer-tpfuemp 2026.12
 
                   Consensus
