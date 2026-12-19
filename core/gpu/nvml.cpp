@@ -113,9 +113,22 @@ nvml_handle * nvml_create()
 	if (nvml_dll == NULL) {
 #ifdef WIN32
 		nvml_dll = wrap_dlopen("nvml.dll");
-		if (nvml_dll == NULL)
+#else
+		/* The driver installs only the versioned libnvidia-ml.so.1; the unversioned
+		 * name comes from a dev package. Debian keeps it under nvidia/current. */
+		static const char *fallbacks[] = {
+			"libnvidia-ml.so.1",
+			"/usr/lib/x86_64-linux-gnu/libnvidia-ml.so.1",
+			"/usr/lib/x86_64-linux-gnu/nvidia/current/libnvidia-ml.so.1",
+			"/usr/lib/x86_64-linux-gnu/nvidia/current/libnvidia-ml.so",
+			"/usr/lib/nvidia-current/libnvidia-ml.so",
+			NULL
+		};
+		for (int f = 0; nvml_dll == NULL && fallbacks[f] != NULL; f++)
+			nvml_dll = wrap_dlopen(fallbacks[f]);
 #endif
-		return NULL;
+		if (nvml_dll == NULL)
+			return NULL;
 	}
 
 	nvmlh = (nvml_handle *) calloc(1, sizeof(nvml_handle));

@@ -15,6 +15,9 @@
 
 #include <openssl/rand.h>
 #include <string.h>
+#ifndef _WIN32
+#include <unistd.h>   /* usleep; Windows gets it from compat via miner.h */
+#endif
 
 // ---- Per-variant parameters -------------------------------------------------
 
@@ -108,6 +111,15 @@ static uint64_t s_cursor[MAX_GPUS]     = { 0 };
 static uint32_t s_sig[MAX_GPUS]        = { 0 };
 static bool     s_sig_set[MAX_GPUS]    = { 0 };
 
+// A failed call returns at once and the miner loop calls again: wait a second
+// so a persistent failure does not spin the CPU and flood the log.
+static int ppmulti_fail(unsigned long* hashes_done)
+{
+    *hashes_done = 0;
+    usleep(1000 * 1000);
+    return 0;
+}
+
 static int ppmulti_scan(const pp_params* pp, int thr_id, struct work* work,
     uint32_t max_nonce, unsigned long* hashes_done)
 {
@@ -136,7 +148,7 @@ static int ppmulti_scan(const pp_params* pp, int thr_id, struct work* work,
             cudaSetDeviceFlags(cudaDeviceScheduleBlockingSync);
         }
         // Bind the runtime primary context for the driver-API (NVRTC) launches.
-        if (cuInit(0) != CUDA_SUCCESS) { gpulog(LOG_ERR, thr_id, "%s: cuInit failed", pp->name); return 0; }
+        if (cuInit(0) != CUDA_SUCCESS) { gpulog(LOG_ERR, thr_id, "%s: cuInit failed", pp->name); return ppmulti_fail(hashes_done); }
         CUdevice cudev; CUcontext cuctx = NULL;
         cuDeviceGet(&cudev, dev_id);
         cuDevicePrimaryCtxRetain(&cuctx, cudev);
@@ -147,7 +159,7 @@ static int ppmulti_scan(const pp_params* pp, int thr_id, struct work* work,
         const int sm_arch = prop.major * 10 + prop.minor;
 
         s_core[thr_id] = ppmulti_core_create(sm_arch, pp);
-        if (!s_core[thr_id]) { gpulog(LOG_ERR, thr_id, "%s: core init failed", pp->name); return 0; }
+        if (!s_core[thr_id]) { gpulog(LOG_ERR, thr_id, "%s: core init failed", pp->name); return ppmulti_fail(hashes_done); }
 
         gpulog(LOG_INFO, thr_id, "Intensity set to %g, %u cuda threads",
             throughput2intensity(throughput), throughput);
@@ -157,8 +169,7 @@ static int ppmulti_scan(const pp_params* pp, int thr_id, struct work* work,
     int regenerated = 0;
     if (!ppmulti_core_ensure(s_core[thr_id], (int)work->height, &regenerated)) {
         gpulog(LOG_ERR, thr_id, "%s: DAG build failed for height %u", pp->name, work->height);
-        *hashes_done = 0;
-        return 0;
+        return ppmulti_fail(hashes_done);
     }
     if (regenerated && !opt_quiet)
         gpulog(LOG_INFO, thr_id, "%s DAG ready (height %u)", pp->name, work->height);
@@ -181,8 +192,7 @@ static int ppmulti_scan(const pp_params* pp, int thr_id, struct work* work,
             uint64_t random_nonce;
             if (RAND_bytes(reinterpret_cast<unsigned char*>(&random_nonce), sizeof(random_nonce)) != 1) {
                 gpulog(LOG_ERR, thr_id, "ProgPoWZ: could not initialize nonce");
-                *hashes_done = 0;
-                return 0;
+                return ppmulti_fail(hashes_done);
             }
             s_cursor[thr_id] = random_nonce & 0x07ffffffffffffffULL;
         } else {
@@ -219,6 +229,7 @@ static int ppmulti_scan(const pp_params* pp, int thr_id, struct work* work,
             gpulog(LOG_WARNING, thr_id, "%s result does not validate on CPU!", pp->name);
     } else if (rc < 0) {
         gpulog(LOG_ERR, thr_id, "%s: kernel launch/JIT failed", pp->name);
+        return ppmulti_fail(hashes_done);
     }
 
     return 0;
