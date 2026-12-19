@@ -251,6 +251,7 @@
     <ClCompile Include="algos\balloon\balloon.cpp" />
     <ClCompile Include="algos\balloon\balloon_scan.cpp" />
     <ClCompile Include="algos\balloon\balloon_selftest.cpp" />
+    <ClCompile Include="algos\mercahash\mercahash_ref.cpp" />
     <ClCompile Include="algos\rinhash\rinhash_scanhash.cpp" />
     <ClCompile Include="algos\odocrypt\odocrypt_host.cpp" />
     <ClCompile Include="algos\odocrypt\odocrypt_jit.cpp" />
@@ -476,6 +477,7 @@
     <CudaCompile Include="algos\blake2b\blake2b.cu" />
     <CudaCompile Include="algos\blake2b\cuda_blake2b_selftest.cu" />
     <CudaCompile Include="algos/heavyhash/heavyhash.cu" />
+    <CudaCompile Include="algos/mercahash/mercahash.cu" />
     <CudaCompile Include="algos/heavyhash/cuda_heavyhash.cu" />
     <CudaCompile Include="algos\cryptonight\cryptolight.cu" />
     <CudaCompile Include="algos\cryptonight\cryptolight-core.cu">

@@ -86,6 +86,7 @@ ccminer_SOURCES	= compat/elist.h miner.h compat.h \
 algos/yespower/yespower.cu cuda/salsa_device.cuh cuda/pwxform_device.cuh cuda/blake2b_hash_device.cuh algos/yespower/yespower_smix.cuh algos/yespower/yespower_head_tail.cuh algos/yespower/yespower_hash.cuh sph/yespower_ref.c sph/yespower_b2b_ref.c sph/hmac_blake2b.c sph/hmac_blake2b.h sph/yespower.h \
 			  algos/odocrypt/odocrypt_host.cpp algos/odocrypt/odocrypt_jit.cpp algos/odocrypt/cuda_odocrypt.cu \
 			  algos/heavyhash/heavyhash.cu \
+			  algos/mercahash/mercahash.cu algos/mercahash/mercahash_ref.cpp \
 			  algos/heavyhash/cuda_heavyhash.cu \
 			  algos/heavyhash/keccak_tiny.c \
 			  algos/heavyhash/heavyhash-gate.c \

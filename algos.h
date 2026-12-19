@@ -131,6 +131,7 @@ enum sha_algos {
 	ALGO_HOOSAT,
 	ALGO_PROGPOWZ,
 	ALGO_EMBERPOW,
+	ALGO_MERCAHASH,
 	ALGO_AUTO,
 	ALGO_COUNT
 };
@@ -283,6 +284,7 @@ static const char *algo_names[] = {
 	"hoosat",
 	"progpowz",
 	"emberpow",
+	"mercahash",
 	"auto", /* reserved for multi algo */
 	""
 };

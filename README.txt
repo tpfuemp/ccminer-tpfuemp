@@ -84,6 +84,7 @@ its command line interface and options.
                           lyra2v2             Lyra2REv2 (VertCoin)
                           lyra2z              Lyra2Z (ZeroCoin)
                           lyra2z330           Lyra2Z330
+                          mercahash           MercaHash V2 (Mercatura)
                           meowpow             MeowPow (Meowcoin)
                           meraki              Meraki (Telestai) [alias: progpow-telestai]
                           mike                Mike (VKAX, FortuneBlock)

@@ -343,6 +343,7 @@ Options:\n\
 			lyra2v2		VertCoin\n\
 			lyra2z		ZeroCoin (3rd impl)\n\
 			lyra2z330	Lyra2Z330\n\
+			mercahash	MercaHash V2 (Mercatura)\n\
 			meowpow		MeowPow (Meowcoin)\n\
 			meraki		Meraki (Telestai), alias progpow-telestai\n\
 			mike		Mike (VKAX, FortuneBlock)\n"
@@ -3251,6 +3252,7 @@ static void *miner_thread(void *userdata)
 			case ALGO_CRYPTONIGHT:
 			case ALGO_SCRYPT_JANE:
 			case ALGO_HOMESCRYPT:  // 16 MB scratchpad per hash
+			case ALGO_MERCAHASH:   // 16 MiB scratchpad per hash
 			case ALGO_LYRA2Z330:  // ~7.7 MB matrix per hash, so VRAM caps it at a few kH/s
 				minmax = 0x1000;
 				break;
@@ -3507,6 +3509,9 @@ static void *miner_thread(void *userdata)
 			break;
 		case ALGO_XHASH:
 			rc = scanhash_xhash(thr_id, &work, max_nonce, &hashes_done);
+			break;
+		case ALGO_MERCAHASH:
+			rc = scanhash_mercahash(thr_id, &work, max_nonce, &hashes_done);
 			break;
 		case ALGO_HOOSAT:
 			rc = scanhash_hoosat(thr_id, &work, max_nonce, &hashes_done);

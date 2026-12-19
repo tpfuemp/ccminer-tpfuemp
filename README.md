@@ -96,6 +96,7 @@ Select with `-a <name>`. Common aliases are shown in parentheses.
 | `lyra2v2` (`lyra2rev2`) | Lyra2REv2 (VertCoin) |
 | `lyra2z` | Lyra2Z (ZeroCoin) |
 | `lyra2z330` | Lyra2Z330 |
+| `mercahash` | MercaHash V2 (Mercatura), 16 MiB per hash |
 | `meowpow` | MeowPow (Meowcoin) |
 | `meraki` (`progpow-telestai`) | Meraki (Telestai) |
 | `mike` | Mike (VKAX, FortuneBlock) |
