@@ -130,6 +130,7 @@ enum sha_algos {
 	ALGO_XHASH,
 	ALGO_HOOSAT,
 	ALGO_PROGPOWZ,
+	ALGO_EMBERPOW,
 	ALGO_AUTO,
 	ALGO_COUNT
 };
@@ -146,7 +147,7 @@ static inline int is_progpow_algo(int a)
 {
 	return a == ALGO_KAWPOW || a == ALGO_MEOWPOW || a == ALGO_EVRPROGPOW ||
 	       a == ALGO_FIROPOW || a == ALGO_MERAKI || a == ALGO_XHASH ||
-	       a == ALGO_PROGPOWZ;
+	       a == ALGO_PROGPOWZ || a == ALGO_EMBERPOW;
 }
 
 static const char *algo_names[] = {
@@ -281,6 +282,7 @@ static const char *algo_names[] = {
 	"xhash",
 	"hoosat",
 	"progpowz",
+	"emberpow",
 	"auto", /* reserved for multi algo */
 	""
 };

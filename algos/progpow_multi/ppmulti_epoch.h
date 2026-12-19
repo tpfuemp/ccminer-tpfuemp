@@ -8,6 +8,8 @@
 //   * EvrProgPow/FiroPoW: a larger full_dataset_init_size (3x / 1.5x),
 //     equivalent to sizing the FULL dataset (only) for epoch + offset (init/growth
 //     ratio is 128, so 3x -> +256, 1.5x -> +64). Light cache stays standard.
+//   * EmberPow: light cache + full dataset fixed at epoch 192, and a seed chain
+//     that starts at keccak256("Nember") (pp_params.epoch_seed_init).
 // KawPoW/RVN is fully standard. This builder mirrors each coin's create_epoch_context.
 
 #pragma once
@@ -24,6 +26,7 @@ void pp_dag_epochs(const pp_params& p, int epoch,
     int* seed_epoch, int* light_epoch, int* full_epoch);
 
 // Build a light epoch context: light cache sized for light_epoch and seeded with
-// seed_epoch, full_dataset_num_items sized for full_epoch. Free with
-// ethash_destroy_epoch_context.
-ethash::epoch_context* pp_create_epoch_context(int seed_epoch, int light_epoch, int full_epoch, bool zano);
+// seed_epoch (on p's seed chain), full_dataset_num_items sized for full_epoch.
+// p also selects the Zano dataset item. Free with ethash_destroy_epoch_context.
+ethash::epoch_context* pp_create_epoch_context(int seed_epoch, int light_epoch, int full_epoch,
+    const pp_params& p);

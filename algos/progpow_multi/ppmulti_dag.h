@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // ProgPoW-family epoch/DAG state machine, serving kawpow, meowpow, evrprogpow,
-// firopow and meraki. Keyed on an explicit epoch number rather than a height --
-// the core derives it with the variant's epoch_length -- so one class covers
-// every epoch length and the offset/multiplier variants. Reuses KawPoW's ethash
-// library and its GPU DAG-gen kernel (kawpow_generate_dag_cpu); no second copy
-// of either is compiled.
+// firopow, meraki, progpowz and emberpow. Keyed on an explicit epoch number
+// rather than a height -- the core derives it with the variant's epoch_length
+// -- so one class covers every epoch length and the offset/multiplier variants.
+// Reuses KawPoW's ethash library and its GPU DAG-gen kernel
+// (kawpow_generate_dag_cpu); no second copy of either is compiled.
 
 #pragma once
 
 #include <cstdint>
+#include "pp_params.h"
 
 class ppmulti_dag
 {
@@ -22,7 +23,9 @@ public:
     // and seeded with seed_epoch; the full dataset (DAG) is sized for full_epoch
     // (see ppmulti_epoch.h for the per-variant epochs). Returns true on success;
     // sets *regenerated to whether a (re)build happened this call (optional).
-    bool ensure(int seed_epoch, int light_epoch, int full_epoch, bool* regenerated = nullptr, bool zano = false);
+    // p supplies the seed chain and the Zano dataset item.
+    bool ensure(int seed_epoch, int light_epoch, int full_epoch, const pp_params& p,
+                bool* regenerated = nullptr);
 
     void release();
 

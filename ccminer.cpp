@@ -309,6 +309,7 @@ Options:\n\
 			decred		Decred BLAKE3\n\
 			deep		Deepcoin\n\
 			dmd-gr		Diamond-Groestl\n\
+			emberpow	EmberPow (Nember)\n\
 			equihash	Equihash 200/9 (Zcash)\n\
 			equihash144	Equihash 144/5\n\
 			equihash192	Equihash 192/7\n\
@@ -2188,6 +2189,7 @@ static bool stratum_gen_work(struct stratum_ctx *sctx, struct work *work)
 		case ALGO_EVRPROGPOW:
 		case ALGO_FIROPOW:
 		case ALGO_MERAKI:
+		case ALGO_EMBERPOW:
 		case ALGO_PROGPOWZ:
 		case ALGO_XHASH:
 		case ALGO_HOOSAT:
@@ -2527,6 +2529,7 @@ header_done:
 		case ALGO_EVRPROGPOW:
 		case ALGO_FIROPOW:
 		case ALGO_MERAKI:
+		case ALGO_EMBERPOW:
 		case ALGO_PROGPOWZ:
 		case ALGO_XHASH:
 			// Pool sends the 256-bit share target directly (MSB-first bytes);
@@ -3498,6 +3501,9 @@ static void *miner_thread(void *userdata)
 			break;
 		case ALGO_MERAKI:
 			rc = scanhash_meraki(thr_id, &work, max_nonce, &hashes_done);
+			break;
+		case ALGO_EMBERPOW:
+			rc = scanhash_emberpow(thr_id, &work, max_nonce, &hashes_done);
 			break;
 		case ALGO_XHASH:
 			rc = scanhash_xhash(thr_id, &work, max_nonce, &hashes_done);

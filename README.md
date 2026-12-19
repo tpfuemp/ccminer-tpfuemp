@@ -65,6 +65,7 @@ Select with `-a <name>`. Common aliases are shown in parentheses.
 | `decred` | Decred BLAKE3 (DCP-0011) |
 | `deep` | Deepcoin |
 | `dmd-gr` (`diamond`) | Diamond-Groestl |
+| `emberpow` | EmberPow (Nember) |
 | `equihash` (`equi`) | Equihash 200/9 (Zcash) |
 | `equihash144` (`equihash144_5`) | Equihash 144/5 |
 | `equihash192` (`equihash192_7`) | Equihash 192/7 |

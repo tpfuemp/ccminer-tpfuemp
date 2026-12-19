@@ -9,6 +9,7 @@
 #include <cuda_runtime.h>
 #include <cuda.h>
 #include "ppmulti_core.h"
+#include "emberpow_params.h"
 
 #include "miner.h"
 #include "cuda/helper.cuh"
@@ -261,7 +262,11 @@ extern "C" int scanhash_progpowz(int thr_id, struct work* work, uint32_t max_non
 extern "C" int scanhash_meraki(int thr_id, struct work* work, uint32_t max_nonce, unsigned long* hashes_done)
 { return ppmulti_scan(&PP_MERAKI, thr_id, work, max_nonce, hashes_done); }
 
+extern "C" int scanhash_emberpow(int thr_id, struct work* work, uint32_t max_nonce, unsigned long* hashes_done)
+{ return ppmulti_scan(&PP_EMBERPOW, thr_id, work, max_nonce, hashes_done); }
+
 extern "C" void free_meowpow(int thr_id)    { ppmulti_free(thr_id); }
 extern "C" void free_evrprogpow(int thr_id) { ppmulti_free(thr_id); }
 extern "C" void free_firopow(int thr_id)    { ppmulti_free(thr_id); }
 extern "C" void free_meraki(int thr_id)     { ppmulti_free(thr_id); }
+extern "C" void free_emberpow(int thr_id)   { ppmulti_free(thr_id); }

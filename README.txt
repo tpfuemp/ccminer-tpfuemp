@@ -53,6 +53,7 @@ its command line interface and options.
                           decred              Decred BLAKE3 (DCP-0011)
                           deep                Deepcoin
                           dmd-gr              Diamond-Groestl
+                          emberpow            EmberPow (Nember)
                           equihash / equi     Equihash 200/9 (Zcash)
                           equihash144         Equihash 144/5 (alias equihash144_5)
                           equihash192         Equihash 192/7 (alias equihash192_7)

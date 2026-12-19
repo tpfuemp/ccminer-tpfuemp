@@ -6,29 +6,54 @@
 //   * MeowPow (MEWC)        : epoch>=110 -> light=full=epoch*4 (seed stays epoch).
 //   * EvrProgPow (EVR)      : full=epoch+256 (3x full_dataset_init_size).
 //   * FiroPoW (FIRO/SCC)    : full=epoch+64  (1.5x full_dataset_init_size).
+//   * EmberPow (NEMB)       : light=full=192 at every height (fixed 2.5 GiB
+//                             DAG); seed chain starts at keccak256("Nember").
 // KawPoW's own ethash create_epoch_context is left untouched.
 
 #include "ppmulti_epoch.h"
 
 #include "../kawpow/ethash/ethash.h"
 #include "../kawpow/ethash/ethash-internal.hpp"
+#include "../kawpow/ethash/keccak.h"
 
 #include <cstdlib>
+#include <cstring>
 #include <new>
 
 void pp_dag_epochs(const pp_params& p, int epoch,
     int* seed_epoch, int* light_epoch, int* full_epoch)
 {
+    *seed_epoch = epoch;                           // seed always the real epoch
+    // EmberPow: light cache and dataset never grow.
+    if (p.dag_fixed_epoch > 0) {
+        *light_epoch = p.dag_fixed_epoch;
+        *full_epoch  = p.dag_fixed_epoch;
+        return;
+    }
     // MeowPow scales light+full together at/above dagchange_epoch.
     const int scaled = (p.dagchange_epoch > 0 && epoch >= p.dagchange_epoch)
                            ? epoch * p.dag_epoch_mul : epoch;
-    *seed_epoch  = epoch;                          // seed always the real epoch
     *light_epoch = scaled;
     *full_epoch  = scaled + p.dag_full_epoch_offset;  // Evr/Firo/SCC bump full only
 }
 
-ethash::epoch_context* pp_create_epoch_context(int seed_epoch, int light_epoch, int full_epoch, bool zano)
+// Epoch seed for `p`: the standard ethash chain, or one that starts at
+// keccak256(p.epoch_seed_init) (EmberPow).
+static ethash::hash256 pp_epoch_seed(const pp_params& p, int seed_epoch)
 {
+    if (!p.epoch_seed_init)
+        return ethash_calculate_epoch_seed(seed_epoch);
+    ethash::hash256 seed = ethash_keccak256(
+        reinterpret_cast<const uint8_t*>(p.epoch_seed_init), std::strlen(p.epoch_seed_init));
+    for (int i = 0; i < seed_epoch; ++i)
+        seed = ethash_keccak256_32(seed.bytes);
+    return seed;
+}
+
+ethash::epoch_context* pp_create_epoch_context(int seed_epoch, int light_epoch, int full_epoch,
+    const pp_params& p)
+{
+    const bool zano = p.seal_mode == PP_SEAL_ZANO;
     using namespace ethash;
 
     static constexpr size_t l1_size = 16 * 1024;              // progpow::l1_cache_size
@@ -45,7 +70,7 @@ ethash::epoch_context* pp_create_epoch_context(int seed_epoch, int light_epoch, 
         return nullptr;
 
     hash512* const light_cache = reinterpret_cast<hash512*>(alloc_data + context_alloc_size);
-    const hash256 epoch_seed = ethash_calculate_epoch_seed(seed_epoch);  // REAL epoch
+    const hash256 epoch_seed = pp_epoch_seed(p, seed_epoch);  // REAL epoch
     ethash::build_light_cache(light_cache, light_cache_num_items, epoch_seed);
 
     uint32_t* const l1_cache =
