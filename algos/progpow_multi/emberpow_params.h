@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // emberpow expressed as a pp_params instance.
-//
-// A header rather than a file-static in ppmulti_bridge.cpp so the miner and the
-// host KAT share one definition.
 
 #pragma once
 

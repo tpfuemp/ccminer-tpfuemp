@@ -1586,7 +1586,7 @@ int neb2t_scan_combined(neb2t_scan *first, neb2t_scan *second, const uint8_t *he
 // Active-draw caps of the combined sparse scan. The 16 draws are uniform with replacement, so a model's active draws
 // are Binomial(16, nactive / n). Over the caps (K0, K1) this minimises time per evaluated attempt
 // = (select + sum of listed walks) / (direct + listed), with a walk of k active draws costing fixed + per_draw * k ns
-// and the select pass select ns per key, walks measured per arch with the harness wcost census (faster shape), select
+// and the select pass select ns per key, walks measured per arch (faster shape), select
 // from the rate at caps 1 / 1 (per-call overhead included): sm_6x (1080 Ti) 57 + 9.9 k ns per walk, 59 + 5.0 k when
 // the model's cap is at most 4 (the FEW walk kernels), select 0.46 ns per key; sm_86 (3060) 98 + 5.4 k, FEW
 // 78 + 4.1 k, select 0.58 ns (other archs take the sm_86 values, unmeasured). Only the caps that evaluate at least
@@ -1688,7 +1688,7 @@ int neb2t_scan_combined_prepare(neb2t_scan *first, neb2t_scan *second) {
 }
 int neb2t_scan_direct_draws(const neb2t_scan *s) { return s->pairs > 0 ? 2 : 1; }
 
-#define NEB2T_WALK_KX 1  // the walk takes key + draws from the select pass (harness wcost builds them)
+#define NEB2T_WALK_KX 1  // the walk takes key + draws from the select pass
 #define CSPARSE_CHUNK (1u << 21)
 // entries per list and launch: a quarter of a chunk (the capped scan lists ~4-15 % of keys; uncapped ~40 % would drop
 // some, which only leaves those nonces unevaluated). Each entry also holds 24 words of key + draws: 2 x 48 MB.

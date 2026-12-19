@@ -197,9 +197,8 @@ static __device__ __forceinline__ bool fx_term(double x, uint32_t kv, uint32_t& 
 	if (b2 < FX_B_025) y = x + d; else if (b2 < FX_B_050) y = x - d; else if (b2 < FX_B_075) y = x * d; else y = x / d;
 	const uint64_t yb = fx_bits(y);
 	if ((long long)yb < FX_B_2P20) return false;
-	// The chain stays in FP64: each op is one instruction there, and an exact integer emulation
-	// (harness q22/fx_step2_rejected.cuh, bit-exact) costs 20-70 ALU instructions per op on a
-	// kernel that is issue-bound, not FP64-bound: measured -9 % PEPEPOW on sm_86 (plan item 29).
+	// Stays in FP64: an exact integer emulation costs 20-70 ALU instructions per op on an
+	// issue-bound kernel (measured -9 % PEPEPOW on sm_86).
 	const bool hi = b1 >= FX_B_066, med = b1 < FX_B_033;
 	if (hi) {   // High: 1/sqrt(|y|+1) * kv; y >= 2^20 so the term is < 18.1
 		// float(y) by truncating the double's bits (rel < 2^-23), then + 1.0f (2^-24): < 2^-22.4,

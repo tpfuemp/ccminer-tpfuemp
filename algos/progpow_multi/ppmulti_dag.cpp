@@ -77,5 +77,21 @@ bool ppmulti_dag::ensure(int seed_epoch, int light_epoch, int full_epoch, const 
 fail:
     fprintf(stderr, "ppmulti_dag: epoch %d build failed: %s\n", seed_epoch, cudaGetErrorString(e));
     release();
+    if (e == cudaErrorMemoryAllocation)
+    {
+        // Reported after the failure, not pre-checked: WDDM free memory is not a hard limit.
+        cudaGetLastError();
+        size_t free_b = 0, total_b = 0;
+        const bool known = cudaMemGetInfo(&free_b, &total_b) == cudaSuccess;
+        const size_t mib = 1024u * 1024u;
+        fprintf(stderr, "ppmulti_dag: not enough GPU memory for the %s DAG: needs ~%zu MiB "
+            "(DAG %zu + light cache %zu)",
+            p.name ? p.name : "ProgPoW", (dag_bytes + light_bytes) / mib, dag_bytes / mib, light_bytes / mib);
+        if (known)
+            fprintf(stderr, ", %zu of %zu MiB free; close other GPU programs or use a card with more memory\n",
+                free_b / mib, total_b / mib);
+        else
+            fprintf(stderr, "\n");
+    }
     return false;
 }

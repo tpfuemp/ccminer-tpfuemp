@@ -193,8 +193,7 @@ void sha3_256_32(const uint8_t *in, uint32_t out[8])
 //
 // The 80-byte header is split as words in[0..17] (72 bytes) + tail two words
 // in[18],in[19]. The first block is a per-job constant except header[0]; the
-// consuming kernel exploits this via the precompute path. This standalone form
-// is the reference used by the KAT harness.
+// consuming kernel exploits this via the precompute path; this is the plain form.
 __device__ __forceinline__
 void sha3_512_80(const uint32_t in[20], uint32_t out[16])
 {
