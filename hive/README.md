@@ -70,9 +70,13 @@ refused.
 
 `h-stats.sh` reads `summary` and `threads` from the binary API and emits:
 
-- `$khs`: total hashrate in kH/s, summed from the per-GPU `KHS=`
+- `$khs`: total hashrate in kH/s, summed from the per-GPU `KHS=`; the
+  summary's total `KHS` when there is no per-GPU rate
 - `$stats`: JSON with `hs`, `hs_units: "khs"`, `temp`, `fan`, `uptime`,
   `ar: [accepted, rejected]`, `bus_numbers`, `algo` and `ver`
+
+The API is asked on `127.0.0.1` first, then `localhost`: some HiveOS images
+resolve `localhost` to IPv6, and the API listens on IPv4 only.
 
 The hashrate is taken as the miner reports it; a GPU without temperature
 monitoring (`TEMP=0.0`) still counts. If the API cannot be reached, `$khs` is

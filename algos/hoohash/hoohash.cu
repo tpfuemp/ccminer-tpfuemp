@@ -219,8 +219,16 @@ static uint32_t*  d_htn_hash[MAX_GPUS];
 static uint32_t*  d_htn_amb[MAX_GPUS];          // 1 + throughput words: fallback list
 static bool       s_htn_init[MAX_GPUS];
 static uint64_t   s_htn_cursor[MAX_GPUS];
-static uint32_t   s_htn_sig[MAX_GPUS];
-static bool       s_htn_sig_set[MAX_GPUS];
+// The job the cursor belongs to, compared exactly (a hash key could let a new job keep
+// the old one's device symbols).
+struct hoosat_job_key {
+	uint8_t  prepow[32];
+	int64_t  ts;
+	uint64_t prefix;
+	unsigned prefix_len;
+};
+static hoosat_job_key s_htn_job[MAX_GPUS];
+static bool       s_htn_job_set[MAX_GPUS];
 // The last launch, still in d_htn_hash: a call that resumes inside it (after a find) checks
 // the rest of the buffer instead of hashing it again.
 static uint64_t   s_htn_buf_start[MAX_GPUS];
@@ -308,10 +316,18 @@ extern "C" int scanhash_hoosat(int thr_id, struct work* work, uint32_t max_nonce
 			return -1;
 		}
 		s_htn_mat_ok[thr_id] = false;
-		CUDA_CALL_OR_RET_X(cudaMalloc(&d_htn_hash[thr_id], 16 * sizeof(uint32_t) * throughput), 0);
-		CUDA_CALL_OR_RET_X(cudaMalloc(&d_htn_amb[thr_id], sizeof(uint32_t) * ((size_t)throughput + 1)), 0);
+		if (cudaMalloc(&d_htn_hash[thr_id], 16 * sizeof(uint32_t) * throughput) != cudaSuccess ||
+		    cudaMalloc(&d_htn_amb[thr_id], sizeof(uint32_t) * ((size_t)throughput + 1)) != cudaSuccess) {
+			// undo the partial init, so the retry on the next call does not leak it
+			cudaFree(d_htn_hash[thr_id]);
+			d_htn_hash[thr_id] = NULL;
+			free(s_htn_mat[thr_id]);
+			s_htn_mat[thr_id] = NULL;
+			gpulog(LOG_ERR, thr_id, "Hoosat: could not allocate the CUDA hash buffers");
+			return 0;
+		}
 		cuda_check_cpu_init(thr_id, throughput);
-		s_htn_sig_set[thr_id] = false;   // the self-test left its own job in the device symbols
+		s_htn_job_set[thr_id] = false;   // the self-test left its own job in the device symbols
 		s_htn_buf_ok[thr_id] = false;
 		s_htn_init[thr_id] = true;
 	}
@@ -333,15 +349,14 @@ extern "C" int scanhash_hoosat(int thr_id, struct work* work, uint32_t max_nonce
 
 	// New job (or a new extranonce): upload it and restart the cursor. A new share
 	// target alone keeps the cursor, or shares already sent would be found again.
-	uint32_t sig = 2166136261u;
-	for (int i = 0; i < 32; i++) { sig ^= prePow[i]; sig *= 16777619u; }
-	for (int i = 0; i < 8; i++) { sig ^= (uint8_t)((uint64_t)ts >> (8 * i)); sig *= 16777619u; }
-	sig ^= (uint32_t)work->xhash_prefix; sig *= 16777619u;
-	sig ^= (uint32_t)(work->xhash_prefix >> 32); sig *= 16777619u;
-	sig ^= plen; sig *= 16777619u;
-	if (!s_htn_sig_set[thr_id] || sig != s_htn_sig[thr_id]) {
-		s_htn_sig[thr_id] = sig;
-		s_htn_sig_set[thr_id] = true;
+	hoosat_job_key &job = s_htn_job[thr_id];
+	if (!s_htn_job_set[thr_id] || job.ts != ts || job.prefix != work->xhash_prefix ||
+	    job.prefix_len != plen || memcmp(job.prepow, prePow, sizeof(job.prepow))) {
+		memcpy(job.prepow, prePow, sizeof(job.prepow));
+		job.ts = ts;
+		job.prefix = work->xhash_prefix;
+		job.prefix_len = plen;
+		s_htn_job_set[thr_id] = true;
 		hoosat_setJob(prePow, ts);
 		s_htn_buf_ok[thr_id] = false;
 		// disjoint per-GPU ranges: GPU index in the top byte of the bits the extranonce leaves
@@ -385,12 +400,14 @@ extern "C" int scanhash_hoosat(int thr_id, struct work* work, uint32_t max_nonce
 	*hashes_done = pos ? 1 : n;
 	s_htn_cursor[thr_id] = (cursor + (n - pos)) & mask;
 
-	const uint32_t blo = (uint32_t)base;
-	const uint32_t found = cuda_check_hash(thr_id, n - pos, blo + pos, d_htn_hash[thr_id] + (size_t)pos * 16);
-	if (found == UINT32_MAX)
+	// Start 0: the checker returns the lowest slot index, never UINT32_MAX for a real
+	// candidate. A nonce start would make a find at nonce 0xffffffff read as "none".
+	const uint32_t slot = cuda_check_hash(thr_id, n - pos, 0, d_htn_hash[thr_id] + (size_t)pos * 16);
+	if (slot == UINT32_MAX)
 		return 0;
 
-	const uint32_t idx = found - blo;
+	const uint32_t idx = pos + slot;
+	const uint32_t found = (uint32_t)base + idx;
 	const uint64_t nonce = ((uint64_t)hi << 32) | found;
 	uint8_t out[32];
 	uint32_t _ALIGN(64) vhash[8];
@@ -422,7 +439,7 @@ extern "C" void free_hoosat(int thr_id)
 	free(s_htn_mat[thr_id]);
 	s_htn_mat[thr_id] = NULL;
 	s_htn_mat_ok[thr_id] = false;
-	s_htn_sig_set[thr_id] = false;
+	s_htn_job_set[thr_id] = false;
 	s_htn_buf_ok[thr_id] = false;
 	cudaDeviceSynchronize();
 	s_htn_init[thr_id] = false;
