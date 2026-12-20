@@ -952,18 +952,21 @@ static bool combined_selftest(int thr_id, neb2t_scan *first, neb2t_scan *second,
 	neb2t_scan_pin_shape(first, -1);
 	neb2t_scan_pin_shape(second, -1);
 
-	/* Combined sparse scan: nonces classified on the CPU with the handles' active flags, caps on active draws
-	 * pinned off for the test (every one-slot-sparse key is walked, a superset of what any cap walks; with the
-	 * model's own caps a sparse pair can leave no key to walk in the sample, and the pair would keep the table
-	 * scan), released below on every path (no walk, walk model 0, walk model 1, skipped). Per class up to 8 nonces (4 with no walk) must hit at their own CPU ticket and not at
-	 * ticket - 1; skipped nonces evaluate nothing; over NEB_ST_CSRANGE nonces at an all-ones bound, hits and
-	 * evaluated equal the CPU count. Every launch shape pair. NEBHASH_SELFTEST_FAULT=8 / 9 break the ticket - 1 and
-	 * count legs. A pair with nothing to walk is not tested and keeps the table scan. cs_ran: CUDA ran (a failure
-	 * goes to the gate); cs_cpu: the CPU reference ran (a failure only keeps the table scan). With pair digests
-	 * (a model's digest precomputed up to D = 2 active draws) the keys with no walk that use a pair digest are a
-	 * class of their own (4), so they are always among the tested tickets. */
+	/* Combined sparse scan. Nonces are classified on the CPU with the handles' active flags.
+	 * Walk pass: caps pinned to 16, so every one-slot-sparse key is walked (a superset of any cap; with the model's own
+	 * caps a sample may hold no key to walk); classes no walk / pair digest / walk model 0 / walk model 1 / skipped,
+	 * digests counted up to 2 active draws. No-walk pass (cdirect_kernel, triple digests if built): caps pinned to the
+	 * direct-draw count, up to 4 triple-digest keys + 4 others, 2 keys it must skip.
+	 * Per pass: tested keys hit at their CPU ticket and not at ticket - 1, skipped keys evaluate nothing, and over
+	 * NEB_ST_CSRANGE nonces at an all-ones bound hits and evaluated equal the CPU count. Every launch shape pair.
+	 * NEBHASH_SELFTEST_FAULT=8 / 9 break the walk pass's ticket - 1 and count legs, =10 the no-walk pass's count leg.
+	 * A pair with nothing to walk keeps the table scan. cs_ran: CUDA ran (a failure goes to the gate); cs_cpu: the
+	 * CPU reference ran (a failure only keeps the table scan). */
 	bool cs_ran = true, cs_cpu = true, cs_tickets = true, cs_skip = true, cs_range = true;
 	std::vector<uint32_t> cls[5];
+	std::vector<uint32_t> dsel, dskip;
+	uint32_t in_range_d = 0, dother = 0;
+	int DT0 = 1, DT1 = 1;
 	neb2t_scan_combined_set_kmax(first, NEB_NB);
 	uint32_t in_range = 0;
 	if (ran && leg1 && leg2 && leg3 && neb2t_scan_combined_prepare(first, second) != 0) {
@@ -971,7 +974,9 @@ static bool combined_selftest(int thr_id, neb2t_scan *first, neb2t_scan *second,
 		selftest_cuda_fault();
 	}
 	if (ran && leg1 && leg2 && leg3 && cs_ran) {
-		const int D0 = neb2t_scan_direct_draws(first), D1 = neb2t_scan_direct_draws(second);
+		DT0 = neb2t_scan_direct_draws(first);
+		DT1 = neb2t_scan_direct_draws(second);
+		const int D0 = DT0 > 2 ? 2 : DT0, D1 = DT1 > 2 ? 2 : DT1;
 		const uint32_t cs0 = start + NEB_ST_N;
 		const uint32_t *f0 = neb2t_scan_flags(first), *f1 = neb2t_scan_flags(second);
 		const uint32_t n0 = g_datasets[work->neb_slot].n, n1 = g_datasets[work->neb_second_slot].n;
@@ -995,6 +1000,15 @@ static bool combined_selftest(int thr_id, neb2t_scan *first, neb2t_scan *second,
 				in_range++;
 			if (cls[c].size() < (c == 1 || c == 4 ? 4u : c == 0 ? 2u : 8u))
 				cls[c].push_back(cs0 + i);
+			const bool d = k0 <= DT0 && k1 <= DT1;
+			if (d && i < NEB_ST_CSRANGE)
+				in_range_d++;
+			if (d && ((DT0 == 3 && k0 == 3) || (DT1 == 3 && k1 == 3))) {
+				if (dsel.size() - dother < 4) dsel.push_back(cs0 + i);
+			} else if (d) {
+				if (dother < 4) { dsel.push_back(cs0 + i); dother++; }
+			} else if (dskip.size() < 2)
+				dskip.push_back(cs0 + i);
 		}
 	}
 	const bool cs_tested = !cls[2].empty() || !cls[3].empty();
@@ -1002,6 +1016,8 @@ static bool combined_selftest(int thr_id, neb2t_scan *first, neb2t_scan *second,
 		std::vector<uint32_t> sel;
 		for (int c = 1; c < 5; c++)
 			sel.insert(sel.end(), cls[c].begin(), cls[c].end());
+		const size_t nwalk = sel.size();   /* sel[nwalk..]: no-walk pass */
+		sel.insert(sel.end(), dsel.begin(), dsel.end());
 		std::vector<std::array<uint8_t, 32>> tk(sel.size());
 		int cbad = 0;
 		std::vector<std::thread> th3;
@@ -1038,7 +1054,7 @@ static bool combined_selftest(int thr_id, neb2t_scan *first, neb2t_scan *second,
 				neb2t_scan_pin_shape(first, sa);
 				neb2t_scan_pin_shape(second, sb);
 				uint32_t hits[NEB_MAX_HITS + 1], nh = 0, ev = 0;
-				for (size_t i = 0; i < sel.size() && cs_ran && cs_tickets; i++) {
+				for (size_t i = 0; i < nwalk && cs_ran && cs_tickets; i++) {
 					uint8_t bound[32];
 					memcpy(bound, tk[i].data(), 32);
 					if (run(sel[i], 1, bound, &nh, &ev, hits))
@@ -1062,6 +1078,28 @@ static bool combined_selftest(int thr_id, neb2t_scan *first, neb2t_scan *second,
 			}
 		neb2t_scan_pin_shape(first, -1);
 		neb2t_scan_pin_shape(second, -1);
+		/* no-walk pass: both caps pinned to the smaller direct-draw count, which selects cdirect_kernel */
+		if (cs_cpu && cs_ran && cs_tickets && cs_skip && cs_range && !dsel.empty()) {
+			neb2t_scan_combined_set_kmax(first, DT0 < DT1 ? DT0 : DT1);
+			uint32_t hits[NEB_MAX_HITS + 1], nh = 0, ev = 0;
+			for (size_t i = nwalk; i < sel.size() && cs_ran && cs_tickets; i++) {
+				uint8_t bound[32];
+				memcpy(bound, tk[i].data(), 32);
+				if (run(sel[i], 1, bound, &nh, &ev, hits))
+					cs_tickets = nh == 1 && ev == 1 && hits[0] == sel[i];
+				if (fault != 8)
+					for (int k = 0; k < 32 && bound[k]-- == 0; k++) {}
+				if (cs_ran && cs_tickets && run(sel[i], 1, bound, &nh, &ev, hits))
+					cs_tickets = nh == 0;
+			}
+			for (size_t i = 0; i < dskip.size() && cs_ran && cs_tickets && cs_skip; i++)
+				if (run(dskip[i], 1, ff, &nh, &ev, hits))
+					cs_skip = nh == 0 && ev == 0;
+			if (cs_ran && cs_tickets && cs_skip && run(start + NEB_ST_N, NEB_ST_CSRANGE, ff, &nh, &ev, hits))
+				cs_range = nh == in_range_d + (fault == 10 ? 1u : 0u) && ev == in_range_d + (fault == 10 ? 1u : 0u);
+			if (!cs_ran || !cs_tickets || !cs_skip || !cs_range)
+				bad_a = bad_b = -2;   /* logged as launch shapes -1+-1 */
+		}
 		*csparse_ok = cs_cpu && cs_ran && cs_tickets && cs_skip && cs_range;
 	}
 	neb2t_scan_combined_set_kmax(first, 0);

@@ -23,8 +23,7 @@
 #define THREADS 128
 #endif
 #define CHUNK 65536u  // attempts per launch
-// The launch shape (THREADS or 32 threads per attempt) is chosen per model (sm_86 too since the sparse walks: 3060
-// live models x1.05 at 32 threads). After each build, launches of at
+// The launch shape (THREADS or 32 threads per attempt) is chosen per model. After each build, launches of at
 // least TUNE_MIN attempts alternate the two shapes, timed after one warm-up, until each has TUNE_ATTEMPTS; the faster
 // is kept. Both shapes give the same tickets, and the timed launches are real work.
 #define TUNE_MIN 1024u
@@ -78,15 +77,70 @@ static __device__ __constant__ TPlan PC[2];
 
 __device__ __forceinline__ uint32_t warp_sum(uint32_t v)
 {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+  return __reduce_add_sync(0xffffffffu, v);  // one REDUX (sm_80+) instead of 5 shuffles
+#else
   for (int off = 16; off; off >>= 1)
     v += __shfl_down_sync(0xffffffffu, v, off);
   return v;
+#endif
 }
 
 __global__ void header_prefix(const uint32_t *header, uint32_t *cv) {
   uint32_t first[16];
   for (int i = 0; i < 16; i++) first[i] = header[i];
   blake3_compress(blake3_iv(), first, 0, 64, BLAKE3_CHUNK_START, cv);
+}
+
+// Key compression state after round 0's columns 0, 2 and 3 (they do not read the nonce, message word 3), passed to
+// cdirect_kernel by value (constant bank, no loads); key_pre_host builds it from the full 80-byte header. sm_6x
+// starts each key there; later archs use only m0..m2 and the plain compression.
+struct KeyPre {
+  uint32_t w[16];
+  uint32_t m0, m1, m2;
+};
+static void key_pre_host(const uint8_t *header, KeyPre *p) {
+  uint32_t first[16], cv[8], st[16];
+  blake3_words_from_le(header, first);
+  blake3_compress(blake3_iv(), first, 0, 64, BLAKE3_CHUNK_START, cv);
+  const uint8_t *t = header + 64;
+  p->m0 = (uint32_t)t[0] | ((uint32_t)t[1] << 8) | ((uint32_t)t[2] << 16) | ((uint32_t)t[3] << 24);
+  p->m1 = (uint32_t)t[4] | ((uint32_t)t[5] << 8) | ((uint32_t)t[6] << 16) | ((uint32_t)t[7] << 24);
+  p->m2 = (uint32_t)t[8] | ((uint32_t)t[9] << 8) | ((uint32_t)t[10] << 16) | ((uint32_t)t[11] << 24);
+  for (int i = 0; i < 8; i++) st[i] = cv[i];
+  for (int i = 0; i < 4; i++) st[8 + i] = blake3_iv()[i];
+  st[12] = 0;
+  st[13] = 0;
+  st[14] = 16;
+  st[15] = BLAKE3_CHUNK_END | BLAKE3_ROOT;
+  blake3_g(st, 0, 4, 8, 12, p->m0, p->m1);
+  blake3_g(st, 2, 6, 10, 14, 0u, 0u);
+  blake3_g(st, 3, 7, 11, 15, 0u, 0u);
+  for (int i = 0; i < 16; i++) p->w[i] = st[i];
+}
+// The nonce's key from KeyPre: equal to blake3_compress(cv, {m0, m1, m2, nonce, 0...}, 0, 16, CHUNK_END | ROOT).
+__device__ __forceinline__ void key_from_pre(const KeyPre &p, uint32_t nonce, uint32_t *k) {
+  const uint8_t SIGMA[16] = { 2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8 };
+  uint32_t st[16];
+#pragma unroll
+  for (int i = 0; i < 16; i++) st[i] = p.w[i];
+  uint32_t m[16] = { p.m0, p.m1, p.m2, nonce };
+  blake3_g(st, 1, 5, 9, 13, p.m2, nonce);
+  blake3_g(st, 0, 5, 10, 15, 0u, 0u);
+  blake3_g(st, 1, 6, 11, 12, 0u, 0u);
+  blake3_g(st, 2, 7, 8, 13, 0u, 0u);
+  blake3_g(st, 3, 4, 9, 14, 0u, 0u);
+#pragma unroll
+  for (int r = 1; r < 7; r++) {
+    uint32_t pm[16];
+#pragma unroll
+    for (int i = 0; i < 16; i++) pm[i] = m[SIGMA[i]];
+#pragma unroll
+    for (int i = 0; i < 16; i++) m[i] = pm[i];
+    blake3_round(st, m);
+  }
+#pragma unroll
+  for (int i = 0; i < 8; i++) k[i] = st[i] ^ st[i + 8];
 }
 
 // One linear layer of an attempt (NT = threads per block). With FIXED (cin % 8 == 0, NT % 8 == 0) every entry
@@ -182,16 +236,15 @@ static __device__ __forceinline__ uint32_t transpose16_step(uint32_t bits, unsig
   if (lane & Shift) return (bits & (LowBits << Shift)) | ((other >> Shift) & LowBits);
   return (bits & LowBits) | ((other & LowBits) << Shift);
 }
-// 32-thread blocks build the conv channel masks by that transpose instead of a 16-step loop per lane: sm_6x only
-// (GTX 1080 Ti sparse scan x1.02; RTX 3060 x1.00).
+// 32-thread blocks build the conv channel masks by that transpose instead of a 16-step loop per lane (sm_6x only,
+// no gain on sm_86).
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 700
 #define NEB2T_MASK_SHFL 1
 #else
 #define NEB2T_MASK_SHFL 0
 #endif
-// Conv layers whose channels are packed blk / 4 lanes each, 32 / (blk / 4) channels per warp. sm_6x only for blk 40 (the
-// 640-factor layers, 3 channels x 10 lanes instead of one 20-lane warp per channel: GTX 1080 Ti sparse scan x1.09-1.17);
-// other widths there keep one warp per channel (not measured).
+// Conv layers whose channels are packed blk / 4 lanes each, 32 / (blk / 4) channels per warp. sm_6x only, and only for blk 40
+// (the 640-factor layers: 3 channels x 10 lanes instead of one 20-lane warp per channel).
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 700
 #define NEB2T_GROUPED(b) ((b) == 40)
 #else
@@ -268,7 +321,9 @@ __device__ __forceinline__ void linear_layer_few(const uint8_t *__restrict__ row
 // index list[2b + 1]): mode 3 walks model 0 (other = d1), mode 4 model 1 (other = d0).
 // Mode 5 (pair digests, model in plan bank 0): block b stores the digest of the active samples ra <= rb, pair start + b
 // = rb (rb + 1) / 2 + ra, kx[1 + r] the active sample of rank r and kx[0] an inactive one (the other 14 draws).
-// FEW (modes 3 / 4 / 5): every walk has at most 4 active draws (caps <= 4), linear layers take linear_layer_few.
+// Mode 6 (triple digests, model in plan bank 0): as mode 5 for the active samples ra <= rb <= rc, triple start + b =
+// rc (rc + 1) (rc + 2) / 6 + rb (rb + 1) / 2 + ra.
+// FEW (modes 3 / 4 / 5 / 6): every walk has at most 4 active draws (caps <= 4), linear layers take linear_layer_few.
 template <int NT, int Mode = 0, bool FEW = false>
 __global__ void NEB_TABLE_BOUNDS table_kernel(const uint8_t *__restrict__ rows, uint32_t n,
                                                         const uint32_t *__restrict__ h0, uint32_t start,
@@ -319,6 +374,19 @@ __global__ void NEB_TABLE_BOUNDS table_kernel(const uint8_t *__restrict__ rows, 
       const uint32_t ra = p - rb * (rb + 1) / 2;
       idx[tid] = __ldg(&kx[tid == 0 ? 1 + ra : tid == 1 ? 1 + rb : 0]);
     }
+  } else if (Mode == 6) {
+    if (tid < NEB_NB) {
+      const uint64_t p = (uint64_t)start + blockIdx.x;
+      uint64_t rc = (uint64_t)cbrt(6.0 * (double)p);
+      while ((rc + 1) * (rc + 2) * (rc + 3) / 6 <= p) rc++;
+      while (rc * (rc + 1) * (rc + 2) / 6 > p) rc--;
+      const uint64_t q = p - rc * (rc + 1) * (rc + 2) / 6;
+      uint64_t rb = (uint64_t)((sqrt(8.0 * (double)q + 1.0) - 1.0) * 0.5);
+      while ((rb + 1) * (rb + 2) / 2 <= q) rb++;
+      while (rb * (rb + 1) / 2 > q) rb--;
+      const uint64_t ra = q - rb * (rb + 1) / 2;
+      idx[tid] = __ldg(&kx[tid == 0 ? 1 + ra : tid == 1 ? 1 + rb : tid == 2 ? 1 + rc : 0]);
+    }
   } else if (Mode >= 3) {
     // the select pass (csparse_kernel) already computed this nonce's key and the walked model's draws: 8 key words
     // and 16 sample indices per list entry, loaded in parallel instead of one thread's BLAKE3 + ChaCha8
@@ -326,7 +394,6 @@ __global__ void NEB_TABLE_BOUNDS table_kernel(const uint8_t *__restrict__ rows, 
     else if (tid < 8 + NEB_NB) idx[tid - 8] = __ldg(&kx[24 * (size_t)blockIdx.x + tid]);
   } else if (Mode == 2) {
     // mode 1 stored this nonce's key and raw ChaCha8 block 1 (kx: 24 words per nonce), loaded in parallel
-    // (combined table scan: GTX 1080 Ti x1.05, RTX 3060 x1.03)
     if (tid < 8) key[tid] = __ldg(&kx[24 * (size_t)blockIdx.x + tid]);
     else if (tid < 8 + NEB_NB)
       idx[tid - 8] = (uint32_t)(((unsigned long long)__ldg(&kx[24 * (size_t)blockIdx.x + tid]) * n) >> 32);
@@ -744,8 +811,8 @@ __global__ void NEB_TABLE_BOUNDS table_kernel(const uint8_t *__restrict__ rows, 
   }
   if (tid == 0) {
     uint32_t blk[16], t[8];
-    if (Mode == 1 || Mode == 5) {
-      for (int i = 0; i < 8; ++i) digests[8 * blockIdx.x + i] = lanes[i];
+    if (Mode == 1 || Mode >= 5) {
+      for (int i = 0; i < 8; ++i) digests[8 * (size_t)blockIdx.x + i] = lanes[i];
       return;
     }
     if (Mode >= 2 && Mode <= 4) {
@@ -927,6 +994,153 @@ __global__ void __launch_bounds__(256) csparse_kernel(const uint32_t *__restrict
   if ((threadIdx.x & 31) == 0 && ball) atomicAdd(evald, (uint32_t)__popc(ball));
 }
 
+// The 16 draws of one model from ChaCha8 block blk of the key: na = active draws, s / t = the last two active ones.
+__device__ __forceinline__ void csparse_draws(const uint32_t *k, int blk, const uint32_t *__restrict__ f, uint32_t n,
+                                              int &na, uint32_t &s, uint32_t &t) {
+  uint32_t u[16];
+  chacha8_block(k, u, blk);
+#pragma unroll
+  for (int j = 0; j < NEB_NB; j++) {
+    const uint32_t x = (uint32_t)(((unsigned long long)u[j] * n) >> 32);
+    if ((__ldg(&f[x >> 5]) >> (x & 31)) & 1u) { na++; t = s; s = x; }
+  }
+}
+
+// As csparse_draws, also keeping the third-last active draw u (triple digests).
+__device__ __forceinline__ void csparse_draws3(const uint32_t *k, int blk, const uint32_t *__restrict__ f, uint32_t n,
+                                               int &na, uint32_t &s, uint32_t &t, uint32_t &u) {
+  uint32_t w[16];
+  chacha8_block(k, w, blk);
+#pragma unroll
+  for (int j = 0; j < NEB_NB; j++) {
+    const uint32_t x = (uint32_t)(((unsigned long long)w[j] * n) >> 32);
+    if ((__ldg(&f[x >> 5]) >> (x & 31)) & 1u) { na++; u = t; t = s; s = x; }
+  }
+}
+// Digest index of a model's three active draws once its triple digests are built (build_triples): tb (the first
+// triple's index) + rc (rc + 1) (rc + 2) / 6 + rb (rb + 1) / 2 + ra of the sorted active-sample ranks.
+__device__ __forceinline__ uint32_t triple_slot(const uint32_t *__restrict__ rk, uint32_t tb, uint32_t a, uint32_t b,
+                                                uint32_t c) {
+  uint32_t x = __ldg(&rk[a]), y = __ldg(&rk[b]), z = __ldg(&rk[c]), t;
+  if (x > y) { t = x; x = y; y = t; }
+  if (y > z) { t = y; y = z; z = t; }
+  if (x > y) { t = x; x = y; y = t; }
+  return tb + z * (z + 1) * (z + 2) / 6 + y * (y + 1) / 2 + x;
+}
+
+// Combined sparse scan without walks (both caps within the precomputed draws): a key is evaluated only when both
+// models' digests are precomputed. The model that passes less often (F: model 1 when F1) is drawn first, per thread;
+// passing keys queue per warp in shared memory and the other model (S) is drawn for 32 queued keys at a time, so the
+// whole warp works on keys that need it (a per-thread early-out only skips when all 32 lanes fail). Each warp takes
+// CD_ROUNDS x 32 consecutive nonces. Queue entry: key (8 words), nonce, F's digest index; stored word-major.
+#define CD_WARPS 8
+#ifndef CD_ROUNDS
+#define CD_ROUNDS 4
+#endif
+#ifndef CD_MINB
+#define CD_MINB 3
+#endif
+#define CD_Q 64
+template <bool F1>
+__global__ void __launch_bounds__(32 * CD_WARPS, CD_MINB) cdirect_kernel(const uint32_t *__restrict__ f0,
+    const uint32_t *__restrict__ dg0, uint32_t n0, const uint32_t *__restrict__ f1, const uint32_t *__restrict__ dg1,
+    uint32_t n1, const uint32_t *__restrict__ h0, uint32_t start, uint32_t count, const uint32_t *__restrict__ bound,
+    uint32_t *hits, uint32_t max_hits, const uint32_t *__restrict__ cv, uint32_t *evald,
+    const uint32_t *__restrict__ rk0, const uint32_t *__restrict__ rk1, const KeyPre kp, uint32_t tb0, uint32_t tb1) {
+  __shared__ uint32_t q[CD_WARPS][10][CD_Q];
+  const uint32_t lane = threadIdx.x & 31, w = threadIdx.x >> 5;
+  uint32_t (*Q)[CD_Q] = q[w];
+  const uint32_t *fF = F1 ? f1 : f0, *fS = F1 ? f0 : f1, *rkF = F1 ? rk1 : rk0, *rkS = F1 ? rk0 : rk1;
+  const uint32_t nF = F1 ? n1 : n0, nS = F1 ? n0 : n1;
+  const uint32_t tbS = F1 ? tb0 : tb1;  // S's first triple digest, 0 = none (only S, the sparser model, gets them)
+  const int DF = rkF ? 2 : 1, DS = tbS ? 3 : rkS ? 2 : 1;
+  const uint32_t base = (blockIdx.x * CD_WARPS + w) * (CD_ROUNDS * 32);
+#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 700
+  // sm_7x+: the plain key compression (the precomputed columns are no faster there)
+  uint32_t c[8];
+#pragma unroll
+  for (int i = 0; i < 8; i++) c[i] = __ldg(&cv[i]);
+#endif
+  uint32_t qn = 0, nev = 0;  // warp-uniform
+  // second stage for queue entry e (valid lanes only): draw S, ticket when it is precomputed too
+  auto finish = [&](bool valid, uint32_t e) {
+    bool ok = false;
+    if (valid) {
+      uint32_t k[8];
+#pragma unroll
+      for (int i = 0; i < 8; i++) k[i] = Q[i][e];
+      const uint32_t nonce = Q[8][e], sF = Q[9][e];
+      int na = 0;
+      uint32_t sS = nS, tS = nS, uS = nS;
+      csparse_draws3(k, F1 ? 0 : 1, fS, nS, na, sS, tS, uS);
+      if (na <= DS) {
+        ok = true;
+        if (na == 3) sS = triple_slot(rkS, tbS, sS, tS, uS);
+        else if (na == 2) sS = pair_slot(rkS, nS, sS, tS);
+        const uint32_t s0 = F1 ? sS : sF, s1 = F1 ? sF : sS;
+        uint32_t blk[16], mid[8], t[8];
+#pragma unroll
+        for (int i = 0; i < 8; i++) { blk[i] = __ldg(&dg0[8 * s0 + i]); blk[8 + i] = __ldg(&dg1[8 * s1 + i]); }
+        blake3_compress(blake3_iv(), blk, 0, 64, BLAKE3_CHUNK_START, mid);
+#pragma unroll
+        for (int i = 0; i < 16; i++) blk[i] = i < 8 ? k[i] : 0u;
+        blake3_compress(mid, blk, 0, 32, BLAKE3_CHUNK_END | BLAKE3_ROOT, t);
+        bool hit = true;
+        for (int i = 7; i >= 0; i--) {
+          const uint32_t b = __ldg(&bound[i]);
+          if (t[i] != b) { hit = t[i] < b; break; }
+        }
+        if (hit) {
+          const uint32_t at = atomicAdd(hits, 1u);
+          if (at < max_hits) hits[1 + at] = nonce;
+        }
+      }
+    }
+    nev += __popc(__ballot_sync(0xffffffffu, ok));
+  };
+  for (int r = 0; r < CD_ROUNDS; r++) {
+    const uint32_t g = base + r * 32 + lane;
+    bool pass = false;
+    uint32_t k[8], sF = nF;
+    if (g < count) {
+#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 700
+      uint32_t b1[16] = { kp.m0, kp.m1, kp.m2, start + g };
+      blake3_compress(c, b1, 0, 16, BLAKE3_CHUNK_END | BLAKE3_ROOT, k);
+#else
+      key_from_pre(kp, start + g, k);
+#endif
+      int na = 0;
+      uint32_t tF = nF;
+      csparse_draws(k, F1 ? 1 : 0, fF, nF, na, sF, tF);
+      pass = na <= DF;
+      if (pass && na == 2) sF = pair_slot(rkF, nF, sF, tF);
+    }
+    const uint32_t ball = __ballot_sync(0xffffffffu, pass);
+    if (pass) {
+      const uint32_t e = qn + __popc(ball & ((1u << lane) - 1u));
+#pragma unroll
+      for (int i = 0; i < 8; i++) Q[i][e] = k[i];
+      Q[8][e] = start + g;
+      Q[9][e] = sF;
+    }
+    qn += __popc(ball);
+    __syncwarp();
+    if (qn >= 32) {
+      finish(true, lane);
+      __syncwarp();
+      // move entries 32 .. qn-1 to the front
+      if (lane < qn - 32) {
+#pragma unroll
+        for (int i = 0; i < 10; i++) Q[i][lane] = Q[i][32 + lane];
+      }
+      qn -= 32;
+      __syncwarp();
+    }
+  }
+  if (qn) finish(lane < qn, lane);
+  if (lane == 0 && nev) atomicAdd(evald, nev);
+}
+
 // Host side of a scan, shared across handles: one copy per dataset content and one table per (dataset, model), so k
 // GPUs build a table once per model change; a handle asking for a model being built waits for that build. Each handle
 // uploads its own device copy.
@@ -963,6 +1177,9 @@ struct neb2t_scan {
   uint32_t *d_flags, *d_dig, *d_eval;
   size_t dig_words;    // d_dig capacity: 8 (n + 1) words, + 8 per pair once the pair digests are built
   int pairs;           // pair digests of the current model: 0 not built yet, 1 built (in d_dig), -1 not used
+  int triples;         // triple digests (after the pairs in d_dig): 0 not decided yet, 1 built, -1 not used (size),
+                       // -2 not the sparser model of the pair
+  uint32_t tri_base;   // digest index of the first triple
   uint32_t *d_ltab;    // linear outputs table of the current model (HostTable::ltab)
   size_t ltab_words;
   uint32_t *d_rank, *d_act;  // pair digests: rank of each active sample (n); an inactive sample, then the active ones
@@ -1325,7 +1542,8 @@ static int build(neb2t_scan *s, const int8_t *weights) {
   if (tb.rows.size() > UINT32_MAX) return (int)cudaErrorInvalidValue;
   TRY(cudaSetDevice(s->device));
   if (!s->d_flags) TRY(cudaMalloc(&s->d_flags, tb.flags.size() * 4));
-  s->pairs = 0;
+  s->pairs = s->triples = 0;
+  s->tri_base = 0;
   if (s->dig_words < tb.dig.size()) {
     cudaFree(s->d_dig);
     s->d_dig = NULL;
@@ -1372,7 +1590,8 @@ int neb2t_scan_open(int device, int arch, const uint8_t *values, const uint8_t *
   s->d_flags = s->d_dig = s->d_eval = s->d_rank = s->d_act = s->d_ltab = NULL;
   s->ltab_words = 0;
   s->dig_words = 0;
-  s->pairs = 0;
+  s->pairs = s->triples = 0;
+  s->tri_base = 0;
   s->d_combined_digests = s->d_combined_keys = s->d_clist = s->d_ccount = s->d_ckx = NULL;
   s->nactive = 0;
   s->ev[0] = s->ev[1] = NULL;
@@ -1586,10 +1805,8 @@ int neb2t_scan_combined(neb2t_scan *first, neb2t_scan *second, const uint8_t *he
 // Active-draw caps of the combined sparse scan. The 16 draws are uniform with replacement, so a model's active draws
 // are Binomial(16, nactive / n). Over the caps (K0, K1) this minimises time per evaluated attempt
 // = (select + sum of listed walks) / (direct + listed), with a walk of k active draws costing fixed + per_draw * k ns
-// and the select pass select ns per key, walks measured per arch (faster shape), select
-// from the rate at caps 1 / 1 (per-call overhead included): sm_6x (1080 Ti) 57 + 9.9 k ns per walk, 59 + 5.0 k when
-// the model's cap is at most 4 (the FEW walk kernels), select 0.46 ns per key; sm_86 (3060) 98 + 5.4 k, FEW
-// 78 + 4.1 k, select 0.58 ns (other archs take the sm_86 values, unmeasured). Only the caps that evaluate at least
+// and the select pass select ns per key. The costs below were measured on sm_61 and sm_86 (other archs take the
+// sm_86 values); walks with a cap of at most 4 use the FEW kernels. Only the caps that evaluate at least
 // first->min_frac of the nonces are considered.
 static void combined_kmax(const neb2t_scan *first, const neb2t_scan *second, int *k0, int *k1) {
   double P[2][NEB_NB + 1];
@@ -1604,6 +1821,8 @@ static void combined_kmax(const neb2t_scan *first, const neb2t_scan *second, int
   }
   const bool sm6x = first->sm6x;
   const double SELECT_COST = sm6x ? 0.46 : 0.58;
+  // caps within the precomputed draws run cdirect_kernel instead (about half the cost per key on both archs)
+  const double DIRECT_COST = 0.52 * SELECT_COST;
   auto walk = [sm6x](int k, int cap) {
     return sm6x ? (cap <= 4 ? 59.0 + 5.0 * k : 57.0 + 9.9 * k) : (cap <= 4 ? 78.0 + 4.1 * k : 98.0 + 5.4 * k);
   };
@@ -1616,11 +1835,21 @@ static void combined_kmax(const neb2t_scan *first, const neb2t_scan *second, int
   *k0 = *k1 = NEB_NB;
   for (int a = 1; a <= NEB_NB; a++)
     for (int b = 1; b <= NEB_NB; b++) {
-      double f = lo0 * lo1, t = SELECT_COST;
+      double f = lo0 * lo1, t = a <= D0 && b <= D1 ? DIRECT_COST : SELECT_COST;
       for (int k = D0 + 1; k <= a; k++) { f += P[0][k] * lo1; t += P[0][k] * lo1 * walk(k, a); }
       for (int k = D1 + 1; k <= b; k++) { f += P[1][k] * lo0; t += P[1][k] * lo0 * walk(k, b); }
       if (f > 0 && f >= first->min_frac && (best == 0 || t / f < best)) { best = t / f; *k0 = a; *k1 = b; }
     }
+  // with triple digests (one model, built by build_triples) the no-walk path also takes that model's 3-draw keys;
+  // the walk path does not use them
+  const int T0 = first->triples > 0 ? 3 : D0, T1 = second->triples > 0 ? 3 : D1;
+  if (T0 > D0 || T1 > D1) {
+    double t0 = 0, t1 = 0;
+    for (int k = 0; k <= T0; k++) t0 += P[0][k];
+    for (int k = 0; k <= T1; k++) t1 += P[1][k];
+    const double f = t0 * t1;
+    if (f > 0 && f >= first->min_frac && (best == 0 || DIRECT_COST / f < best)) { best = DIRECT_COST / f; *k0 = T0; *k1 = T1; }
+  }
   if (first->kmax_pin > 0) *k0 = *k1 = first->kmax_pin;
 }
 void neb2t_scan_combined_kmax(const neb2t_scan *first, const neb2t_scan *second, int *kmax0, int *kmax1) {
@@ -1636,7 +1865,7 @@ void neb2t_scan_combined_set_min_frac(neb2t_scan *first, double frac) { first->m
 // precomputes single samples only), nor when every sample is active.
 #define NEB2T_PAIR_BYTES (1ull << 30)
 #define NEB2T_PAIR_SPARE (512ull << 20)
-#define NEB2T_PAIR_LAUNCH (1u << 20)  // pairs per launch (~70 ms on a GTX 1080 Ti)
+#define NEB2T_PAIR_LAUNCH (1u << 20)  // pairs per launch
 static int build_pairs(neb2t_scan *s) {
   if (s->pairs) return 0;
   s->pairs = -1;
@@ -1682,11 +1911,60 @@ static int build_pairs(neb2t_scan *s) {
   s->pairs = 1;
   return 0;
 }
-int neb2t_scan_combined_prepare(neb2t_scan *first, neb2t_scan *second) {
-  const int st = build_pairs(first);
-  return st ? st : build_pairs(second);
+// Triple digests: every unordered triple of active samples (with repeats) of the sparser model, after its pairs in
+// d_dig, so the no-walk scan (cdirect_kernel) also takes keys with three of its draws active. Built by mode 6 walks
+// with the pairs; not used past NEB2T_TRI_BYTES (~580 active samples) or without NEB2T_PAIR_SPARE free.
+#define NEB2T_TRI_BYTES (1ull << 30)
+static int build_triples(neb2t_scan *s) {
+  if (s->triples) return 0;
+  s->triples = -1;
+  if (s->pairs <= 0) return 0;
+  const uint64_t na = s->table->t->nactive, np = na * (na + 1) / 2, nt = na * (na + 1) * (na + 2) / 6;
+  if (na < 3 || nt * 32 > NEB2T_TRI_BYTES) return 0;
+  const size_t base = (size_t)s->n + 1 + np, words = 8 * (base + nt);
+  if (base + nt > UINT32_MAX / 8) return 0;
+  TRY(cudaSetDevice(s->device));
+  if (words > s->dig_words) {
+    size_t fr = 0, tot = 0;
+    TRY(cudaMemGetInfo(&fr, &tot));
+    if (fr < words * 4 + NEB2T_PAIR_SPARE) return 0;
+    uint32_t *d = NULL;
+    if (cudaMalloc(&d, words * 4) != cudaSuccess) {
+      cudaGetLastError();
+      return 0;
+    }
+    TRY(cudaMemcpy(d, s->d_dig, 8 * base * 4, cudaMemcpyDeviceToDevice));
+    cudaFree(s->d_dig);
+    s->d_dig = d;
+    s->dig_words = words;
+  }
+  TRY(cudaMemcpyToSymbol(PC, &s->plan, sizeof(TPlan), 0));
+  const size_t shm = (size_t)s->plan.shared_words * 4;
+  for (uint64_t p = 0; p < nt; p += NEB2T_PAIR_LAUNCH) {
+    const uint32_t cnt = (uint32_t)(nt - p < NEB2T_PAIR_LAUNCH ? nt - p : NEB2T_PAIR_LAUNCH);
+    table_kernel<32, 6, true><<<cnt, 32, shm>>>(s->d_rows, s->n, nullptr, (uint32_t)p, nullptr, nullptr, 0, nullptr,
+                                                s->d_dig + 8 * (base + p), nullptr, nullptr, s->d_act, s->d_ltab);
+    TRY(cudaGetLastError());
+  }
+  TRY(cudaDeviceSynchronize());
+  s->tri_base = (uint32_t)base;
+  s->triples = 1;
+  return 0;
 }
-int neb2t_scan_direct_draws(const neb2t_scan *s) { return s->pairs > 0 ? 2 : 1; }
+// the model with the smaller share of active samples (cdirect_kernel draws it second)
+static bool second_is_denser(const neb2t_scan *first, const neb2t_scan *second) {
+  return (double)second->nactive * first->n > (double)first->nactive * second->n;
+}
+int neb2t_scan_combined_prepare(neb2t_scan *first, neb2t_scan *second) {
+  int st = build_pairs(first);
+  if (!st) st = build_pairs(second);
+  if (st) return st;
+  neb2t_scan *sp = second_is_denser(first, second) ? first : second, *dn = sp == first ? second : first;
+  if (dn->triples >= 0) dn->triples = -2;  // not the sparser model: no triples (rebuilt if it becomes the sparser)
+  if (sp->triples == -2) sp->triples = 0;
+  return build_triples(sp);
+}
+int neb2t_scan_direct_draws(const neb2t_scan *s) { return s->triples > 0 ? 3 : s->pairs > 0 ? 2 : 1; }
 
 #define NEB2T_WALK_KX 1  // the walk takes key + draws from the select pass
 #define CSPARSE_CHUNK (1u << 21)
@@ -1714,7 +1992,27 @@ int neb2t_scan_combined_sparse(neb2t_scan *first, neb2t_scan *second, const uint
   const size_t shm0 = (size_t)first->plan.shared_words * 4, shm1 = (size_t)second->plan.shared_words * 4;
   int kmax0, kmax1;
   combined_kmax(first, second, &kmax0, &kmax1);
-  for (uint32_t done = 0; done < count;) {
+  const uint32_t *rk0 = first->pairs > 0 ? first->d_rank : nullptr, *rk1 = second->pairs > 0 ? second->d_rank : nullptr;
+  // no walks (both caps within the precomputed draws): the compacting kernel, no list counts to read back; the model
+  // with the smaller share of active samples passes more often, so the other one is drawn first
+  const bool direct = kmax0 <= neb2t_scan_direct_draws(first) && kmax1 <= neb2t_scan_direct_draws(second);
+  if (direct) {
+    KeyPre kp;
+    key_pre_host(header, &kp);
+    const bool f1 = second_is_denser(first, second);
+    const uint32_t tb0 = first->triples > 0 ? first->tri_base : 0, tb1 = second->triples > 0 ? second->tri_base : 0;
+    const uint32_t per = CD_WARPS * CD_ROUNDS * 32;
+    if (f1)
+      cdirect_kernel<true><<<(count + per - 1) / per, 32 * CD_WARPS>>>(first->d_flags, first->d_dig, first->n,
+          second->d_flags, second->d_dig, second->n, second->d_header, start, count, second->d_bound, second->d_hits,
+          second->max_hits, second->d_cv, second->d_eval, rk0, rk1, kp, tb0, tb1);
+    else
+      cdirect_kernel<false><<<(count + per - 1) / per, 32 * CD_WARPS>>>(first->d_flags, first->d_dig, first->n,
+          second->d_flags, second->d_dig, second->n, second->d_header, start, count, second->d_bound, second->d_hits,
+          second->max_hits, second->d_cv, second->d_eval, rk0, rk1, kp, tb0, tb1);
+    TRY(cudaGetLastError());
+  }
+  for (uint32_t done = direct ? count : 0; done < count;) {
     const uint32_t part = count - done < CSPARSE_CHUNK ? count - done : CSPARSE_CHUNK;
     TRY(cudaMemset(first->d_ccount, 0, 2 * sizeof(uint32_t)));
     csparse_kernel<<<(part + 255) / 256, 256>>>(first->d_flags, first->d_dig, first->n, second->d_flags, second->d_dig,
@@ -1731,7 +2029,7 @@ int neb2t_scan_combined_sparse(neb2t_scan *first, neb2t_scan *second, const uint
       const int warp0 = shape_of(first, 1);
       const bool timed = tune_timed(first, na, 1);
       if (timed) TRY(cudaEventRecord(first->ev[0]));
-      // caps <= 4: the FEW kernel (GTX 1080 Ti x1.19 at caps 4, RTX 3060 x1.08)
+      // caps <= 4: the FEW kernel
       const bool few0 = kmax0 <= 4;
       if (few0 && warp0)
         table_kernel<32, 3, true><<<na, 32, shm0>>>(first->d_rows, first->n, second->d_header, 0, second->d_bound,
@@ -1755,7 +2053,7 @@ int neb2t_scan_combined_sparse(neb2t_scan *first, neb2t_scan *second, const uint
       const int warp1 = shape_of(second, 1);
       const bool timed = tune_timed(second, nb, 1);
       if (timed) TRY(cudaEventRecord(second->ev[0]));
-      // caps <= 4: the FEW kernel (GTX 1080 Ti x1.19 at caps 4, RTX 3060 x1.08)
+      // caps <= 4: the FEW kernel
       const bool few1 = kmax1 <= 4;
       if (few1 && warp1)
         table_kernel<32, 4, true><<<nb, 32, shm1>>>(second->d_rows, second->n, second->d_header, 0, second->d_bound,

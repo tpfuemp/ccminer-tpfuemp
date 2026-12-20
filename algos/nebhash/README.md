@@ -21,11 +21,14 @@ attempt key into a combined ticket. GPU hits are rechecked on the CPU before
 submission. Earlier jobs still use the single-model scan.
 
 The combined path has a table scan (both models walked per attempt) and a
-sparse scan: when one model's 16 draws hold at most one active sample, that
-model's digest is precomputed and only the other model is walked; when both
-are, no walk is needed. As for one model, the miner times both on the first
-calls for each model pair and keeps the faster; the hash rate counts evaluated
-combined attempts.
+sparse scan. A model's digest is precomputed for every set of up to two active
+draws (pair digests), and for the sparser model of the pair also up to three
+(triple digests, when they fit in 1 GiB). When one model's draws are covered,
+only the other model is walked; when both are, no walk is needed. A cost model
+picks how many active draws a walk may take; when no walks are needed, a
+warp-compacted kernel evaluates only the attempts whose first model passes. As
+for one model, the miner times both scans on the first calls for each model
+pair and keeps the faster; the hash rate counts evaluated combined attempts.
 
 ## Dataset
 
@@ -115,9 +118,10 @@ is `mining.set_target`. Target-to-difficulty uses yiimp's
   miner; a CUDA resource failure only warns.
 - Every model pair of a combined job is self-tested the same way: CPU combined
   tickets against the GPU hit sets of the table scan, and for the sparse scan
-  exact tickets per class (no walk, one walk), skipped nonces and the evaluated
-  count, for every launch-shape pair.
-- `NEBHASH_SELFTEST_FAULT=1`..`9` breaks one of these checks on purpose and
+  exact tickets per class (no walk, pair digest, walk on either model), skipped
+  nonces and the evaluated count for every launch-shape pair, then the same
+  checks on the no-walk kernel including keys that use a triple digest.
+- `NEBHASH_SELFTEST_FAULT=1`..`10` breaks one of these checks on purpose and
   must stop the miner (testing only).
 - `NEB_NEGATIVE_CONTROL_TABLE_CLIP` builds a kernel that clips one below
   `NEB_CLIP`, for checking that a differential test detects a wrong gradient.
@@ -147,7 +151,9 @@ the job's reference header (extranonce all zero, time `time_start`), so the
 miner keeps the extranonce at zero for each job and every job brings a new
 `time_start`. Because the protocol does not answer shares, the log shows
 `share N sent` instead of `accepted`; the pool's own statistics show what was
-credited.
+credited. A thread has only its slice of the 2^32 nonces per header, so the
+sparse scan walks more attempts there to make the slice last a header's life,
+and its rate is lower than on a `neb-pool/1` pool.
 
 ## Usage
 
@@ -184,9 +190,9 @@ packed_hex`; trained models are what the sparse scans need.
 | GPU | Slot 0 | Slot 1 | Notes |
 | :-- | :-- | :-- | :-- |
 | GTX 1080 Ti (sm_61) | ~27-31 MH/s | ~180-220 MH/s | live pool, sparse scan, mainnet models of 2026-11-27 |
-| GTX 1080 Ti (sm_61) | ~4.8 MH/s combined | | `--benchmark` with captured mainnet models, combined sparse scan (block 30420 on) |
-| GTX 1080 Ti (sm_61) | ~4.55 MH/s combined | | live AriaPool (`stratum+neb://`), blocks 30944-30951, 44 shares sent, 44 credited, 0 invalid |
-| RTX 3060 (sm_86) | ~6.7 MH/s combined | | live AriaPool (`stratum+neb://`), 31 shares sent, all credited, 0 invalid |
+| GTX 1080 Ti (sm_61) | ~250-310 MH/s combined | | live `neb-pool/1` pool, mainnet models of 2026-12-20 (no walks needed), all shares accepted |
+| GTX 1080 Ti (sm_61) | ~14 MH/s combined | | live AriaPool (`stratum+neb://`), same models; the nonce budget forces walks, 35 shares sent, 35 credited, 0 invalid |
+| RTX 3060 (sm_86) | ~255 MH/s combined | | standalone scan of the same models (no pool run) |
 
 Rates depend on the model state: the share of all-zero samples decides how many
 nonces the sparse scan evaluates.
