@@ -29,6 +29,15 @@ typedef unsigned long long u64;
 #endif
 #define MH_FILL_CHUNK    65536u
 #define MH_BIND_CHUNK    1024u
+#ifndef MH_BIND_PF
+#define MH_BIND_PF       1      /* bind: load a block's current + ref words before computing */
+#endif
+#ifndef MH_BIND_HPB
+#define MH_BIND_HPB      1      /* bind: hashes (warps) per block */
+#endif
+#ifndef MH_BIND_SMEM
+#define MH_BIND_SMEM     1      /* bind: previous block from shared memory, not DRAM */
+#endif
 #define MH_MIX_CHUNK     4096u
 
 /* job[0..19] = header (nonce word replaced per hash), job[20..27] = target; one buffer per
@@ -327,11 +336,11 @@ __device__ __forceinline__ u64 rotl_var(const u64 x, const unsigned r)
 	return (x << r) | (x >> ((64 - r) & 63));
 }
 
-__global__ __launch_bounds__(32)
+__global__ __launch_bounds__(32 * MH_BIND_HPB)
 void mh_bind(uint32_t count, u64 *states, u64 *scratch, uint32_t begin, uint32_t end)
 {
-	const uint32_t id = blockIdx.x;
-	const unsigned j = threadIdx.x & 7;
+	const uint32_t id = blockIdx.x * MH_BIND_HPB + (threadIdx.x >> 5);
+	const unsigned lane = threadIdx.x & 31, j = lane & 7;
 	if (id >= count) return;
 	u64 a = states[(size_t)id * 16 + j], b = states[(size_t)id * 16 + 8 + j];
 	if (begin == 0) {
@@ -341,6 +350,16 @@ void mh_bind(uint32_t count, u64 *states, u64 *scratch, uint32_t begin, uint32_t
 	}
 	u64 *pad = scratch + (size_t)id * MH_PAD_STRIDE;
 	const unsigned r1 = R1(j), r2 = R2(j);
+#if MH_BIND_SMEM
+	/* the previous block, one 64-line copy per hash; seeded from DRAM once per launch */
+	__shared__ u64 prev_blocks[MH_BIND_HPB][64 * 8];
+	u64 *prev_block = prev_blocks[threadIdx.x >> 5];
+	{
+		const uint32_t p0 = begin == 0 ? MH_BIND_BLOCKS - 1 : begin - 1;
+		for (unsigned i = lane; i < 64 * 8; i += 32) prev_block[i] = pad[(size_t)p0 * 64 * 8 + i];
+	}
+	const unsigned group = lane >> 3, pj = (j + 1) & 7;
+#endif
 	for (uint32_t block = begin; block < end; ++block) {
 		const u64 *head = pad + (size_t)block * 64 * 8;
 		const u64 seed = xchg<8>(a, 0) ^ rotl(xchg<8>(a, 7), 19) ^ xchg<8>(b, 5) ^
@@ -350,29 +369,64 @@ void mh_bind(uint32_t count, u64 *states, u64 *scratch, uint32_t begin, uint32_t
 		const uint32_t rotation = (uint32_t)(seed >> 17) & 63;
 		u64 acc = 0;
 		__syncwarp();
-		for (uint32_t line = threadIdx.x >> 3; line < 64; line += 4) {
+#if MH_BIND_SMEM
+		(void)previous;
+		/* group g owns lines g, g+4, ...; group 0's previous line (4k-1) is overwritten one pass
+		 * earlier, so it is carried in a register */
+		u64 carry = prev_block[63 * 8 + pj];
+#endif
+#if MH_BIND_PF && MH_BIND_SMEM
+		/* none of these lines is written by this block: issue all 32 loads first */
+		u64 cur_w[16], ref_w[16];
+#pragma unroll
+		for (unsigned t = 0; t < 16; t++) {
+			const unsigned line = (lane >> 3) + 4 * t;
+			cur_w[t] = pad[((size_t)block * 64 + line) * 8 + j];
+			ref_w[t] = pad[((size_t)reference * 64 + ((line + rotation) & 63)) * 8 + ((j + 3) & 7)];
+		}
+#pragma unroll
+		for (unsigned t = 0; t < 16; t++) {
+			const uint32_t line = (lane >> 3) + 4 * t;
+			const u64 current = cur_w[t];
+#else
+		for (uint32_t line = lane >> 3; line < 64; line += 4) {
 			const u64 current = pad[((size_t)block * 64 + line) * 8 + j];
+#endif
+#if MH_BIND_SMEM
+			u64 prev;
+			if (group == 0) { prev = carry; carry = prev_block[(line + 3) * 8 + pj]; }
+			else prev = prev_block[(line - 1) * 8 + pj];
+			__syncwarp();
+#else
 			const u64 prev = pad[((size_t)previous * 64 + ((line + 63) & 63)) * 8 + ((j + 1) & 7)];
+#endif
+#if MH_BIND_PF && MH_BIND_SMEM
+			const u64 ref = ref_w[t];
+#else
 			const u64 ref = pad[((size_t)reference * 64 + ((line + rotation) & 63)) * 8 + ((j + 3) & 7)];
+#endif
 			const unsigned index = (j + line) & 15;
 			const u64 lower = xchg<8>(a, index & 7), upper = xchg<8>(b, index & 7);
 			const u64 word = index < 8 ? lower : upper;
 			const u64 tag = (u64)block ^ ((u64)line * K0);   /* pass 0: no pass * CONSTANTS[3] term */
 			const u64 bound = (current + prev) ^ rotl_var(ref + word, r1) ^ rotl_var(tag, r2);
 			pad[((size_t)block * 64 + line) * 8 + j] = bound;
+#if MH_BIND_SMEM
+			prev_block[line * 8 + j] = bound;
+#endif
 			const u64 next = xchg<8>(bound, (j + 1) & 7);
 			acc ^= bound + rotl_var(next, r2);
 		}
 		__syncwarp();
-		acc ^= xchg<32>(acc, threadIdx.x ^ 8);
-		acc ^= xchg<32>(acc, threadIdx.x ^ 16);
+		acc ^= xchg<32>(acc, lane ^ 8);
+		acc ^= xchg<32>(acc, lane ^ 16);
 		const u64 rotated = xchg<8>(acc, (j + 3) & 7);
 		a ^= acc + seed;
 		b += rotl_var(rotated, r1) ^ (u64)block;
 		if (((block + 1) & 15) == 0) bind_round8(a, b, j);
 	}
 	if (end == MH_BIND_BLOCKS) bind_round8(a, b, j);
-	if (threadIdx.x < 8) { states[(size_t)id * 16 + j] = a; states[(size_t)id * 16 + 8 + j] = b; }
+	if (lane < 8) { states[(size_t)id * 16 + j] = a; states[(size_t)id * 16 + 8 + j] = b; }
 }
 
 __device__ __forceinline__ void mh_checkpoint(u64 s[16], const u64 step, const uint32_t pidx, const u64 pw[8],
@@ -542,7 +596,7 @@ void mh_final(uint32_t count, uint32_t start_nonce, const uint32_t *job, const u
 
 /* One batch: nonces start_nonce + id over job[], or explicit headers hdrs (20 words each).
  * res (2 slots armed to UINT32_MAX) and digests (8 words per hash) are optional.
- * bind_group > 0 binds the hashes that many at a time (smaller L2 working set; used on sm_8x).
+ * bind_group > 0 binds the hashes that many at a time (smaller L2 working set; not used by the miner).
  * Returns cudaSuccess, MH_RESTARTED (abandoned on *restart), or the CUDA error. */
 #define MH_RESTARTED cudaErrorNotReady
 static cudaError_t mh_launch_batch(uint32_t count, uint32_t start_nonce, const uint32_t *job, const uint32_t *hdrs,
@@ -559,7 +613,8 @@ static cudaError_t mh_launch_batch(uint32_t count, uint32_t start_nonce, const u
 	for (uint32_t o = 0; o < count; o += bind_group) {
 		const uint32_t n = count - o < bind_group ? count - o : bind_group;
 		for (uint32_t b = 0; b < MH_BIND_BLOCKS; b += MH_BIND_CHUNK) {
-			mh_bind <<<n, 32>>> (n, st + (size_t)o * 16, pad + (size_t)o * MH_PAD_STRIDE, b, b + MH_BIND_CHUNK);
+			mh_bind <<<(n + MH_BIND_HPB - 1) / MH_BIND_HPB, 32 * MH_BIND_HPB>>> (n, st + (size_t)o * 16,
+				pad + (size_t)o * MH_PAD_STRIDE, b, b + MH_BIND_CHUNK);
 			if ((err = cudaGetLastError()) != cudaSuccess) return err;
 			if ((err = cudaStreamSynchronize(0)) != cudaSuccess) return err;
 			if (restart && *restart) return MH_RESTARTED;

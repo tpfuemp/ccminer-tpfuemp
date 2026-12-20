@@ -19,7 +19,6 @@
 
 static bool init_done[MAX_GPUS] = { 0 };
 static uint32_t batch_size[MAX_GPUS];
-static uint32_t bind_group[MAX_GPUS];   /* 0 = bind all hashes at once */
 static u64 *d_states[MAX_GPUS];
 static u64 *d_scratch[MAX_GPUS];
 static uint32_t *d_res[MAX_GPUS];
@@ -35,7 +34,7 @@ static cudaError_t mh_run_batch(int thr_id, uint32_t count, uint32_t start_nonce
 	uint32_t *res, uint32_t *digests, bool check_restart)
 {
 	return mh_launch_batch(count, start_nonce, d_job[thr_id], hdrs, d_states[thr_id], d_scratch[thr_id], res,
-		digests, check_restart ? &work_restart[thr_id].restart : NULL, bind_group[thr_id]);
+		digests, check_restart ? &work_restart[thr_id].restart : NULL);
 }
 
 /* self-test CUDA failure: out of memory warns and continues, any other error fails closed */
@@ -203,8 +202,6 @@ extern "C" int scanhash_mercahash(int thr_id, struct work *work, uint32_t max_no
 			return -1;   /* proper_exit returns if an exit is already running */
 		}
 		batch_size[thr_id] = n;
-		/* sm_8x: bind in two halves, +3.7 % (RTX 3060); sm_61 loses 6 % that way */
-		bind_group[thr_id] = device_sm[dev_id] >= 800 ? (n + 1) / 2 : 0;
 
 		CUDA_SAFE_CALL(cudaMalloc(&d_scratch[thr_id], (size_t)n * MERCAHASH_V2_SCRATCHPAD_BYTES));
 		CUDA_SAFE_CALL(cudaMalloc(&d_states[thr_id], (size_t)n * 16 * sizeof(u64)));

@@ -31,7 +31,8 @@ are the little-endian PoW number (no byte reversal). SHA3 is FIPS 202 (padding
   is a chain that is sequential inside one hash, so the GPU parallelism is the
   number of hashes in flight (free VRAM / 16 MiB). Fill, mix and final run one
   thread per hash; bind runs 32 threads per hash (8 state words x 4 lines), the
-  structure of Core's `src/mining/cuda_backend.cu`.
+  structure of Core's `src/mining/cuda_backend.cu`, keeps the previous block in
+  shared memory and loads a block's lines before computing it.
 * `mercahash.cu` - `scanhash_mercahash`: batch sizing from free VRAM, a
   fail-closed init self-test (the 7 Core test vectors on the GPU and the host
   reference, a nonce-mode scan against the host, a flipped-header negative),
