@@ -346,8 +346,6 @@
     <ClCompile Include="algos\curvehash\secp256k1_unity.c">
       <AdditionalIncludeDirectories>algos\curvehash\secp256k1;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
-    <ClCompile Include="algos\kawpow\kawpow.cpp" />
-    <ClCompile Include="algos\kawpow\kawpow_core.cpp" />
     <ClCompile Include="algos\xhash\xhash.cpp" />
     <ClCompile Include="algos\xhash\xhash_core.cpp">
       <LanguageStandard>stdcpp17</LanguageStandard>

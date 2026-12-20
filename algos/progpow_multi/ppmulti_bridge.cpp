@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// ccminer bridge for the pp_params ProgPoW variants; jobs arrive in
-// work->kawpow_*. One algo runs per process, so variants share per-GPU state.
+// ccminer bridge for all pp_params ProgPoW variants; jobs arrive in
+// work->kawpow_*. One algo runs per process, so the variants share per-GPU
+// state. The core re-verifies every candidate on the host before it is reported.
 //
-// Core/JIT headers (which pull C++ STL) precede miner.h, which macroizes `bool`
-// via compat/stdbool.h (codebase convention; see algos/kawpow/kawpow.cpp).
+// Core headers (C++ STL) must precede miner.h, which macroizes `bool`.
 
 #include <cuda_runtime.h>
 #include <cuda.h>
 #include "ppmulti_core.h"
 #include "emberpow_params.h"
+#include "../kawpow/kawpow_params.h"
 
 #include "miner.h"
 #include "cuda/helper.cuh"
@@ -105,6 +106,10 @@ static const pp_params PP_PROGPOWZ = {
 
 // ---- Shared per-GPU state (one algo active per process) ---------------------
 
+// Nonce layout: [pool prefix 16][thr_id 4][cursor 44] (ProgPoWZ: [thr_id 4][60]).
+// thr_id must fit 4 bits or GPU 16 would scan GPU 0's range.
+static_assert(MAX_GPUS <= 16, "ProgPoW nonce packing gives thr_id only 4 bits");
+
 static void*    s_core[MAX_GPUS]       = { 0 };
 static bool     s_init[MAX_GPUS]       = { 0 };
 static bool     s_selftested[MAX_GPUS] = { 0 };
@@ -140,7 +145,7 @@ static int ppmulti_scan(const pp_params* pp, int thr_id, struct work* work,
 
     if (!work->is_kawpow) { *hashes_done = 0; return 0; }
 
-    uint32_t throughput = cuda_default_throughput(thr_id, 1U << 20);
+    uint32_t throughput = cuda_default_throughput(thr_id, PPMULTI_DEFAULT_THROUGHPUT);
 
     if (!s_init[thr_id]) {
         cudaSetDevice(dev_id);
@@ -247,6 +252,9 @@ static void ppmulti_free(int thr_id)
 
 // ---- Per-variant ccminer entry points ---------------------------------------
 
+extern "C" int scanhash_kawpow(int thr_id, struct work* work, uint32_t max_nonce, unsigned long* hashes_done)
+{ return ppmulti_scan(&kPpKawpow, thr_id, work, max_nonce, hashes_done); }
+
 extern "C" int scanhash_meowpow(int thr_id, struct work* work, uint32_t max_nonce, unsigned long* hashes_done)
 { return ppmulti_scan(&PP_MEOWPOW, thr_id, work, max_nonce, hashes_done); }
 
@@ -265,6 +273,7 @@ extern "C" int scanhash_meraki(int thr_id, struct work* work, uint32_t max_nonce
 extern "C" int scanhash_emberpow(int thr_id, struct work* work, uint32_t max_nonce, unsigned long* hashes_done)
 { return ppmulti_scan(&PP_EMBERPOW, thr_id, work, max_nonce, hashes_done); }
 
+extern "C" void free_kawpow(int thr_id)     { ppmulti_free(thr_id); }
 extern "C" void free_meowpow(int thr_id)    { ppmulti_free(thr_id); }
 extern "C" void free_evrprogpow(int thr_id) { ppmulti_free(thr_id); }
 extern "C" void free_firopow(int thr_id)    { ppmulti_free(thr_id); }

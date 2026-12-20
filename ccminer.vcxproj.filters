@@ -518,9 +518,6 @@
     <ClCompile Include="algos\verthash\verthash-data.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="algos\kawpow\kawpow.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
     <ClCompile Include="algos\progpow_multi\ppmulti_bridge.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -537,9 +534,6 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="algos\progpow_multi\progpow_pp.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="algos\kawpow\kawpow_core.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="algos\xhash\xhash.cpp">

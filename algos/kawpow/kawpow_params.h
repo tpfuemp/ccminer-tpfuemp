@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// kawpow expressed as a pp_params instance.
-//
-// A header rather than a file-static in kawpow_core.cpp so there is exactly one
-// definition: a second copy could drift from the one the miner uses.
+// kawpow as a pp_params instance, in a header so it has exactly one definition.
 
 #pragma once
 

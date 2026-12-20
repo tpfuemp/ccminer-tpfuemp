@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// ProgPoW-family core (see ppmulti_core.h). The ethash/C++-STL side of the port:
-// epoch/DAG state machine, per-period NVRTC kernel, device buffers, and the host
-// ProgPoW reference (progpow_pp) used to re-verify every GPU candidate before it
-// is reported. Mirrors algos/kawpow/kawpow_core.cpp; the variant is selected by
-// the pp_params passed to ppmulti_core_create. No ccminer headers here.
+// ProgPoW-family core (see ppmulti_core.h): epoch/DAG state, per-period NVRTC
+// kernel, device buffers, and the host reference (progpow_pp) that re-verifies
+// every GPU candidate. No ccminer headers here.
 
 #include "ppmulti_core.h"
 
@@ -165,7 +163,7 @@ extern "C" int ppmulti_core_search(void* h, const unsigned char* header32, uint6
     cudaMemcpy(s->d_header, header32, 32, cudaMemcpyHostToDevice);
     cudaMemset(s->d_result, 0, sizeof(ppmulti_result));
 
-    const uint32_t tpb = 256;  // multiple of 16 (PROGPOW_LANES)
+    const uint32_t tpb = PPMULTI_TPB;
     const uint32_t grid = (throughput + tpb - 1) / tpb;
 
     CUdeviceptr dhdr = (CUdeviceptr)s->d_header;

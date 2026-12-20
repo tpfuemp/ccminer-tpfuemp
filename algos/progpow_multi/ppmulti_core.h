@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// ProgPoW-family core C interface. Isolates the ethash/C++-STL world (DAG state
-// machine, NVRTC JIT, host reverify) from the ccminer bridge (miner.h macroizes
-// `bool`), exactly as algos/kawpow/kawpow_core.h does. The per-variant behavior
-// is selected by the pp_params passed at create time.
+// ProgPoW-family core C interface (all variants). Keeps the ethash/C++-STL side
+// (DAG, NVRTC JIT, host re-verify) out of the bridge, whose miner.h macroizes
+// `bool`. The variant is selected by the pp_params passed at create time.
 
 #pragma once
 
 #include <cstdint>
 #include "pp_params.h"
+
+// Launch shape, the same for every variant and arch. TPB must be a multiple
+// of 16 (PROGPOW_LANES); the default throughput is -i 20.
+#define PPMULTI_TPB                 256u
+#define PPMULTI_DEFAULT_THROUGHPUT  (1u << 20)
 
 #ifdef __cplusplus
 extern "C" {

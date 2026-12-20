@@ -5,7 +5,7 @@
 //
 // POD only -- no STL, no bool -- so it is safe to include both in the ethash /
 // C++-STL core AND in the ccminer bridge translation unit (which pulls miner.h,
-// and miner.h macroizes `bool` via compat/stdbool.h; see kawpow.cpp).
+// and miner.h macroizes `bool` via compat/stdbool.h; see ppmulti_bridge.cpp).
 
 #pragma once
 
@@ -37,7 +37,7 @@ typedef struct pp_params
     int dagchange_epoch;
     int dag_epoch_mul;
     // (b) EvrProgPow/FiroPoW: a larger full_dataset_init_size (Nx the standard
-    //     1<<30), which — since init/growth == 128 — is exactly equivalent to
+    //     1<<30), which (since init/growth == 128) is exactly equivalent to
     //     sizing the FULL dataset (only) for (epoch + offset).
     //     offset = (init_mul - 1) * 128: EvrProgPow 3x -> 256, Firo 1.5x -> 64.
     //     The light cache stays standard. 0 = standard full dataset.
