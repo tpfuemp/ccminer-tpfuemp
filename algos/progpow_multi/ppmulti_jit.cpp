@@ -172,7 +172,7 @@ std::string gen_seal(const pp_params& p, const char* indent, int off)
 std::string gen_device_entry(const pp_params& p)
 {
     std::stringstream s;
-    s << "struct ppmulti_result { uint32_t found; uint32_t nonce_lo; uint32_t mix[8]; uint32_t final[8]; };\n\n";
+    s << "struct ppmulti_result { uint32_t found; uint32_t nonce_lo; uint32_t mix[8]; uint32_t final[8]; uint32_t best_hi; };\n\n";
     s << "extern \"C\" __global__ void progpow_search(\n"
       << "    const uint32_t* __restrict__ header, uint64_t start_nonce,\n"
       << "    const dag_t* __restrict__ g_dag,\n"
@@ -276,6 +276,16 @@ std::string gen_device_entry(const pp_params& p)
     }
     s << "    keccak_f800(state);\n\n";
     s << "    const uint64_t res = ((uint64_t)cuda_swab32(state[0]) << 32) | cuda_swab32(state[1]);\n";
+    s << "#ifdef PPMULTI_BEST\n"
+      << "    {   // debug: lowest hash of the launch, one atomic per warp\n"
+      << "        uint32_t hi = (uint32_t)(res >> 32);\n"
+      << "        for (int o = 16; o > 0; o >>= 1) {  // shuffle first: min is a macro\n"
+      << "            const uint32_t other = __shfl_xor_sync(0xFFFFFFFFu, hi, o);\n"
+      << "            hi = other < hi ? other : hi;\n"
+      << "        }\n"
+      << "        if ((threadIdx.x & 31) == 0) atomicMin(&result->best_hi, hi);\n"
+      << "    }\n"
+      << "#endif\n";
     s << "    if (res > target) return;\n\n";
     s << "    if (atomicExch(&result->found, 1u) == 0u) {\n";
     s << "        result->nonce_lo = gid;\n";
@@ -287,9 +297,10 @@ std::string gen_device_entry(const pp_params& p)
 
 } // anonymous namespace
 
-std::string ppmulti_progpow_source(const pp_params& p, uint64_t period, uint32_t num_items)
+std::string ppmulti_progpow_source(const pp_params& p, uint64_t period, uint32_t num_items, bool best)
 {
     std::stringstream s;
+    if (best) s << "#define PPMULTI_BEST 1\n";
     s << "#define PROGPOW_DAG_ELEMENTS " << num_items << "u\n";
     s << "#define PROGPOW_LANES        " << PP_LANES << "\n";
     s << "#define PROGPOW_REGS         " << p.num_regs << "\n";
@@ -313,27 +324,20 @@ ppmulti_jit::~ppmulti_jit()
         cuModuleUnload(cached_module_);
 }
 
-bool ppmulti_jit::get(uint64_t period, uint32_t num_items, CUfunction* fn)
+// NVRTC source -> PTX; empty on failure. Touches no CUDA context, so it may run
+// on a worker thread.
+static std::string compile_ptx(const std::string& src, int sm_arch)
 {
-    if (cached_module_ && cached_period_ == period)
-    {
-        *fn = cached_fn_;
-        return true;
-    }
-
-    const std::string src = ppmulti_progpow_source(params_, period, num_items);
-    ++compiles_;
-
     nvrtcProgram prog;
     nvrtcResult nr = nvrtcCreateProgram(&prog, src.c_str(), "progpow.cu", 0, nullptr, nullptr);
     if (nr != NVRTC_SUCCESS)
     {
         fprintf(stderr, "ppmulti_jit: nvrtcCreateProgram: %s\n", nvrtcGetErrorString(nr));
-        return false;
+        return std::string();
     }
 
     char arch_opt[64];
-    snprintf(arch_opt, sizeof(arch_opt), "--gpu-architecture=compute_%d", sm_arch_);
+    snprintf(arch_opt, sizeof(arch_opt), "--gpu-architecture=compute_%d", sm_arch);
     const char* opts[] = { arch_opt, "--std=c++14" };
     nr = nvrtcCompileProgram(prog, 2, opts);
     if (nr != NVRTC_SUCCESS)
@@ -344,17 +348,36 @@ bool ppmulti_jit::get(uint64_t period, uint32_t num_items, CUfunction* fn)
         nvrtcGetProgramLog(prog, log.data());
         fprintf(stderr, "ppmulti_jit: nvrtcCompileProgram failed:\n%s\n", log.data());
         nvrtcDestroyProgram(&prog);
-        return false;
+        return std::string();
     }
 
     size_t ptx_size = 0;
     nvrtcGetPTXSize(prog, &ptx_size);
-    std::vector<char> ptx(ptx_size);
-    nvrtcGetPTX(prog, ptx.data());
+    std::string ptx(ptx_size, '\0');
+    nvrtcGetPTX(prog, &ptx[0]);
     nvrtcDestroyProgram(&prog);
+    return ptx;
+}
+
+bool ppmulti_jit::get(uint64_t period, uint32_t num_items, CUfunction* fn)
+{
+    if (cached_module_ && cached_period_ == period)
+    {
+        *fn = cached_fn_;
+        return true;
+    }
+
+    std::string ptx;
+    if (next_ptx_.valid() && next_period_ == period && next_items_ == num_items)
+        ptx = next_ptx_.get();  // usually done already
+    if (ptx.empty())
+        ptx = compile_ptx(ppmulti_progpow_source(params_, period, num_items, best_), sm_arch_);
+    if (ptx.empty())
+        return false;
+    ++compiles_;
 
     CUmodule mod = nullptr;
-    CUresult cr = cuModuleLoadData(&mod, ptx.data());
+    CUresult cr = cuModuleLoadData(&mod, ptx.c_str());
     if (cr != CUDA_SUCCESS)
     {
         const char* es = nullptr; cuGetErrorString(cr, &es);
@@ -377,5 +400,16 @@ bool ppmulti_jit::get(uint64_t period, uint32_t num_items, CUfunction* fn)
     cached_fn_ = f;
     cached_period_ = period;
     *fn = f;
+
+    // Prefetch the next period. A stale prefetch (epoch change, new job) is
+    // simply not used; replacing it waits for that compile to finish.
+    const pp_params p = params_;
+    const int arch = sm_arch_;
+    const bool best = best_;
+    next_period_ = period + 1;
+    next_items_ = num_items;
+    next_ptx_ = std::async(std::launch::async, [=] {
+        return compile_ptx(ppmulti_progpow_source(p, period + 1, num_items, best), arch);
+    });
     return true;
 }

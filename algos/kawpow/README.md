@@ -57,7 +57,8 @@ submit**, so a kernel bug can only cause a local reject, never a bad share.
 
 | GPU | Arch | Rate | Notes |
 | :-- | :-- | :-- | :-- |
-| RTX 3060 | sm_86 | ~19.5 MH/s | 2026-07-19, `--benchmark`, warp-cooperative 16-lane JIT search kernel (16 threads/nonce, `__shfl_sync`, coalesced `LDG.E.128` DAG reads, shared `c_dag`, `hack_false` load-scheduling barrier, compile-time-constant DAG modulo, 256-thread blocks). ~20.7x over the initial single-thread-per-nonce kernel (~0.94 MH/s); ~3% off CryptoDredge (20.16 MH/s, same card). DRAM-bandwidth-bound (~89% of the card's ~360 GB/s peak). |
+| RTX 3060 | sm_86 | ~19.5 MH/s | `--benchmark`, 16 threads per nonce, 256-thread blocks; DRAM-bandwidth-bound. |
+| GTX 1080 Ti | sm_61 | ~22.2 MH/s | `--benchmark`, same kernel. |
 
 NVRTC is linked statically on both platforms (`nvrtc_static.lib` and
 `nvrtc-builtins_static.lib` in the vcxproj; `-lnvrtc_static

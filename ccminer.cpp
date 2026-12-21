@@ -2861,7 +2861,7 @@ static void *miner_thread(void *userdata)
 			memcpy(&work, &g_work, sizeof(struct work));
 		}
 
-		else if ((opt_algo == ALGO_XHASH || opt_algo == ALGO_PROGPOWZ) &&
+		else if (is_progpow_algo(opt_algo) &&
 		         (strcmp(work.job_id, g_work.job_id) || !work.is_kawpow ||
 		          work.height != g_work.height ||
 		          memcmp(work.kawpow_header, g_work.kawpow_header, 32) ||
@@ -2869,8 +2869,8 @@ static void *miner_thread(void *userdata)
 		          memcmp(work.kawpow_target, g_work.kawpow_target, 32) ||
 		          work.xhash_prefix != g_work.xhash_prefix ||
 		          work.xhash_prefix_len != g_work.xhash_prefix_len)) {
-			// These jobs carry no data[] words, so the generic header compare
-			// would never adopt g_work and scanhash would see an empty job.
+			// These jobs carry no header in data[] (only nbits): compare the job
+			// fields, or a new job for the same block is never picked up.
 			const uint32_t pos = nonceptr[0];
 			memcpy(&work, &g_work, sizeof(struct work));
 			nonceptr[0] = pos;

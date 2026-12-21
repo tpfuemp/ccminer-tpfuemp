@@ -19,9 +19,9 @@
 
 // Resolve the three epochs the DAG build needs for variant `p` at ethash `epoch`
 // (== height / p.epoch_length):
-//   seed_epoch  — seeds the ethash light cache (always the real epoch)
-//   light_epoch — sizes the light cache
-//   full_epoch  — sizes the full dataset (num_items) the GPU DAG holds
+//   seed_epoch:  seeds the ethash light cache (always the real epoch)
+//   light_epoch: sizes the light cache
+//   full_epoch:  sizes the full dataset (num_items) the GPU DAG holds
 void pp_dag_epochs(const pp_params& p, int epoch,
     int* seed_epoch, int* light_epoch, int* full_epoch);
 

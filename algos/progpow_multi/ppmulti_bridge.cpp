@@ -14,6 +14,7 @@
 
 #include "miner.h"
 #include "cuda/helper.cuh"
+#include "cuda/selftest_gate.cuh"
 
 #include <openssl/rand.h>
 #include <string.h>
@@ -116,6 +117,13 @@ static bool     s_selftested[MAX_GPUS] = { 0 };
 static uint64_t s_cursor[MAX_GPUS]     = { 0 };
 static uint32_t s_sig[MAX_GPUS]        = { 0 };
 static bool     s_sig_set[MAX_GPUS]    = { 0 };
+static double   s_cov_sum[MAX_GPUS]    = { 0 };
+static int      s_cov_n[MAX_GPUS]      = { 0 };
+
+// -D coverage: the lowest hash of a launch over N uniform hashes, scaled by
+// N / 2^32, averages 1.0. A search that hashes fewer nonces than it counts
+// (skipped range, short grid) drifts above 1 (2.0 = half of them).
+#define PPMULTI_COV_WINDOW 256
 
 // A failed call returns at once and the miner loop calls again: wait a second
 // so a persistent failure does not spin the CPU and flood the log.
@@ -164,7 +172,7 @@ static int ppmulti_scan(const pp_params* pp, int thr_id, struct work* work,
         cudaGetDeviceProperties(&prop, dev_id);
         const int sm_arch = prop.major * 10 + prop.minor;
 
-        s_core[thr_id] = ppmulti_core_create(sm_arch, pp);
+        s_core[thr_id] = ppmulti_core_create(sm_arch, pp, opt_debug ? 1 : 0);
         if (!s_core[thr_id]) { gpulog(LOG_ERR, thr_id, "%s: core init failed", pp->name); return ppmulti_fail(hashes_done); }
 
         gpulog(LOG_INFO, thr_id, "Intensity set to %g, %u cuda threads",
@@ -181,10 +189,15 @@ static int ppmulti_scan(const pp_params* pp, int thr_id, struct work* work,
         gpulog(LOG_INFO, thr_id, "%s DAG ready (height %u)", pp->name, work->height);
 
     if (!s_selftested[thr_id]) {
-        if (ppmulti_core_selftest(s_core[thr_id], (int)work->height))
-            s_selftested[thr_id] = true;
-        else
-            gpulog(LOG_WARNING, thr_id, "%s self-test FAILED (GPU/CPU mismatch)", pp->name);
+        const int st = ppmulti_core_selftest(s_core[thr_id], (int)work->height);
+        if (st == PPMULTI_SELFTEST_NORUN) {
+            gpulog(LOG_WARNING, thr_id, "%s self-test could not run (JIT or CUDA resource failure), continuing", pp->name);
+        } else if (st != PPMULTI_SELFTEST_PASS) {
+            gpulog(LOG_ERR, thr_id, "%s self-test FAILED (%s)", pp->name,
+                st == PPMULTI_SELFTEST_NEG ? "negative: flipped header did not change the GPU hash" : "GPU != host");
+            selftest_gate(thr_id, pp->name, false);  // exits
+        }
+        s_selftested[thr_id] = true;
     }
 
     // Job signature: reset the nonce cursor on a genuinely new job.
@@ -213,9 +226,19 @@ static int ppmulti_scan(const pp_params* pp, int thr_id, struct work* work,
         : ((uint64_t)work->kawpow_prefix << 48) | (s_cursor[thr_id] & 0xffffffffffffULL);
 
     uint64_t found_nonce = 0;
+    uint32_t best_hi = UINT32_MAX;
     unsigned char mix[32], final[32];
     int rc = ppmulti_core_search(s_core[thr_id], work->kawpow_header, start_nonce,
-        work->kawpow_target, (int)work->height, throughput, &found_nonce, mix, final);
+        work->kawpow_target, (int)work->height, throughput, &found_nonce, mix, final, &best_hi);
+
+    if (opt_debug && rc != -1) {  // -1 = no launch
+        s_cov_sum[thr_id] += (double)best_hi * throughput / 4294967296.0;
+        if (++s_cov_n[thr_id] == PPMULTI_COV_WINDOW) {
+            gpulog(LOG_DEBUG, thr_id, "%s coverage %.2f over %d launches (1.00 = every counted nonce hashed, +-0.06)",
+                pp->name, s_cov_sum[thr_id] / PPMULTI_COV_WINDOW, PPMULTI_COV_WINDOW);
+            s_cov_sum[thr_id] = 0; s_cov_n[thr_id] = 0;
+        }
+    }
 
     *hashes_done = throughput;
     s_cursor[thr_id] += throughput;
