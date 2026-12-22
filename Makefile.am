@@ -21,6 +21,7 @@ ccminer_SOURCES	= compat/elist.h miner.h compat.h \
 			  algos/heavy/hefty1.c \
 			  ccminer.cpp core/pools.cpp core/util.cpp core/bench.cpp core/bignum.cpp \
 			  core/api/api.cpp core/api/api_control.cpp core/api/api_control.h core/api/api_model.cpp core/api/api_model.h core/api/api_http.c core/api/api_http.h core/api/api_metrics.c core/api/api_metrics.h core/api/api_routes.cpp core/api/api_routes.h core/hashlog.cpp core/gpu/nvml.cpp core/stats.cpp core/sysinfos.cpp core/cuda.cpp \
+			  core/dual/dual.cpp core/dual/dual_stratum.cpp core/dual/dual.h core/dual/dual_internal.h core/dual/dual_primary.h \
 			  core/gpu/nvsettings.cpp \
 			  algos/equihash/equi-stratum.cpp algos/equihash/equi.cpp algos/equihash/equi_verify_144.cpp algos/equihash/equi_verify_192.cpp algos/equihash/blake2/blake2bx.cpp \
 			  algos/equihash/equihash.cpp algos/equihash/cuda_equi.cu \

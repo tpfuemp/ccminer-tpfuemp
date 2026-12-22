@@ -1030,6 +1030,18 @@ static bool profile_apply(const ctl_profile_req *p, char *err, size_t errlen)
 	return true;
 }
 
+ctl_result_t api_ctl_dual(const struct dual_config *c)
+{
+	if (!ctl.enabled)
+		return CTL_DISABLED;
+	if (pthread_mutex_trylock(&ctl.lock) != 0)
+		return CTL_BUSY;
+	dual_configure(c);
+	ctl.epoch++;
+	pthread_mutex_unlock(&ctl.lock);
+	return CTL_OK;
+}
+
 /* Park, apply, restore the run state the request asked for. */
 static ctl_result_t profile_run(const ctl_profile_req *p)
 {
@@ -1062,6 +1074,9 @@ static ctl_result_t profile_run(const ctl_profile_req *p)
 
 	const bool ok = profile_apply(p, err, sizeof(err));
 	switch_in_flight = false;
+	/* last, so a rolled back request leaves the second algo alone */
+	if (ok && p->has_dual)
+		dual_configure(&p->dual);
 	if (!ok)
 		snprintf(ctl.last_error, sizeof(ctl.last_error), "%s", err);
 

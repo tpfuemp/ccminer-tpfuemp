@@ -1737,6 +1737,66 @@ static curl_socket_t opensocket_grab_cb(void *clientp, curlsocktype purpose,
 }
 #endif
 
+static void stratum_curl_setup(CURL *curl, const char *curl_url, bool tls, char *errbuf,
+	curl_socket_t *sock)
+{
+	/* same policy as the HTTP RPC path: --cert = own CA file, any host name */
+	if (tls)
+		configure_pool_tls(curl, true);
+	if (opt_protocol)
+		curl_easy_setopt(curl, CURLOPT_VERBOSE, 1);
+	curl_easy_setopt(curl, CURLOPT_URL, curl_url);
+	curl_easy_setopt(curl, CURLOPT_FRESH_CONNECT, 1);
+	curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, opt_timeout);
+	curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, errbuf);
+	curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1);
+	curl_easy_setopt(curl, CURLOPT_TCP_NODELAY, 1);
+	if (opt_proxy && opt_proxy_type != CURLPROXY_HTTP) {
+		curl_easy_setopt(curl, CURLOPT_PROXY, opt_proxy);
+		curl_easy_setopt(curl, CURLOPT_PROXYTYPE, opt_proxy_type);
+	} else if (getenv("http_proxy")) {
+		if (getenv("all_proxy"))
+			curl_easy_setopt(curl, CURLOPT_PROXY, getenv("all_proxy"));
+		else if (getenv("ALL_PROXY"))
+			curl_easy_setopt(curl, CURLOPT_PROXY, getenv("ALL_PROXY"));
+		else
+			curl_easy_setopt(curl, CURLOPT_PROXY, "");
+	}
+#if LIBCURL_VERSION_NUM >= 0x070f06
+	curl_easy_setopt(curl, CURLOPT_SOCKOPTFUNCTION, sockopt_keepalive_cb);
+#endif
+#if LIBCURL_VERSION_NUM >= 0x071101 && LIBCURL_VERSION_NUM < 0x072d00
+	curl_easy_setopt(curl, CURLOPT_OPENSOCKETFUNCTION, opensocket_grab_cb);
+	curl_easy_setopt(curl, CURLOPT_OPENSOCKETDATA, sock);
+#endif
+	curl_easy_setopt(curl, CURLOPT_CONNECT_ONLY, 1);
+}
+
+/* Connected socket for the dual mining client, same TLS and proxy policy. NULL = failed. */
+CURL *stratum_socket_open(const char *url, curl_socket_t *sock, char *errbuf)
+{
+	const bool tls = stratum_url_is_tls(url);
+	const char *sep = strstr(url, "://");
+	char curl_url[600];
+	CURL *curl = curl_easy_init();
+
+	if (!curl)
+		return NULL;
+	snprintf(curl_url, sizeof(curl_url), "%s%s", tls ? "https" : "http", sep ? sep : "://");
+	stratum_curl_setup(curl, curl_url, tls, errbuf, sock);
+	curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, min(opt_timeout, 30));
+	if (curl_easy_perform(curl)) {
+		curl_easy_cleanup(curl);
+		return NULL;
+	}
+#if LIBCURL_VERSION_NUM >= 0x072d00
+	curl_easy_getinfo(curl, CURLINFO_ACTIVESOCKET, sock);
+#elif LIBCURL_VERSION_NUM < 0x071101
+	curl_easy_getinfo(curl, CURLINFO_LASTSOCKET, (long *)sock);
+#endif
+	return curl;
+}
+
 bool stratum_connect(struct stratum_ctx *sctx, const char *url)
 {
 	CURL *curl;
@@ -1788,36 +1848,7 @@ bool stratum_connect(struct stratum_ctx *sctx, const char *url)
 		sprintf(sctx->curl_url, "%s%s", sctx->tls ? "https" : "http", sep ? sep : "://");
 	}
 
-	/* same policy as the HTTP RPC path: --cert = own CA file, any host name */
-	if (sctx->tls)
-		configure_pool_tls(curl, true);
-	if (opt_protocol)
-		curl_easy_setopt(curl, CURLOPT_VERBOSE, 1);
-	curl_easy_setopt(curl, CURLOPT_URL, sctx->curl_url);
-	curl_easy_setopt(curl, CURLOPT_FRESH_CONNECT, 1);
-	curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, opt_timeout);
-	curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, sctx->curl_err_str);
-	curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1);
-	curl_easy_setopt(curl, CURLOPT_TCP_NODELAY, 1);
-	if (opt_proxy && opt_proxy_type != CURLPROXY_HTTP) {
-		curl_easy_setopt(curl, CURLOPT_PROXY, opt_proxy);
-		curl_easy_setopt(curl, CURLOPT_PROXYTYPE, opt_proxy_type);
-	} else if (getenv("http_proxy")) {
-		if (getenv("all_proxy"))
-			curl_easy_setopt(curl, CURLOPT_PROXY, getenv("all_proxy"));
-		else if (getenv("ALL_PROXY"))
-			curl_easy_setopt(curl, CURLOPT_PROXY, getenv("ALL_PROXY"));
-		else
-			curl_easy_setopt(curl, CURLOPT_PROXY, "");
-	}
-#if LIBCURL_VERSION_NUM >= 0x070f06
-	curl_easy_setopt(curl, CURLOPT_SOCKOPTFUNCTION, sockopt_keepalive_cb);
-#endif
-#if LIBCURL_VERSION_NUM >= 0x071101 && LIBCURL_VERSION_NUM < 0x072d00
-	curl_easy_setopt(curl, CURLOPT_OPENSOCKETFUNCTION, opensocket_grab_cb);
-	curl_easy_setopt(curl, CURLOPT_OPENSOCKETDATA, &sctx->sock);
-#endif
-	curl_easy_setopt(curl, CURLOPT_CONNECT_ONLY, 1);
+	stratum_curl_setup(curl, sctx->curl_url, sctx->tls, sctx->curl_err_str, &sctx->sock);
 
 	rc = curl_easy_perform(curl);
 	if (rc) {

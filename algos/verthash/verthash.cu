@@ -14,6 +14,7 @@
 
 #include <cuda_runtime.h>
 #include <stdint.h>
+#include <vector>
 #include <unistd.h>   // sleep() on Linux (Windows shim: compat/unistd.h + compat.h)
 
 extern "C" {
@@ -22,6 +23,7 @@ extern "C" {
 #include "cuda/helper.cuh"
 #include "cuda/intensity_autotune.cuh"
 #include "cuda/selftest_gate.cuh"
+#include "core/dual/dual_primary.h"
 
 extern "C" {
 #include "algos/verthash/verthash-data.h"
@@ -36,6 +38,10 @@ extern "C" void verthash_cuda_hash(uint2 *d_iohashes, const uint2 *d_kstates, co
                                    const uint2 *d_memory_odd,
                                    uint32_t in18, uint32_t firstNonce, uint32_t nonces,
                                    uint32_t *d_results, uint32_t target);
+extern uint32_t verthash_cuda_hash_split(const struct dual_split *sp, uint2 *d_iohashes, const uint2 *d_kstates,
+                                         const uint2 *d_memory, const uint2 *d_memory_odd,
+                                         uint32_t in18, uint32_t firstNonce, uint32_t nonces,
+                                         uint32_t *d_results, uint32_t target, uint32_t *stride);
 
 // opt_verthash_data (--verthash-data <path>) comes from miner.h; default
 // "verthash.dat" in the cwd.
@@ -57,6 +63,8 @@ static uint2     *d_memory_odd[MAX_GPUS] = { 0 };
 static uint2     *d_iohashes[MAX_GPUS]   = { 0 };
 static uint2     *d_kstates[MAX_GPUS]    = { 0 };
 static uint32_t  *d_results[MAX_GPUS]    = { 0 };
+// one count per split launch (>= 16 nonces each)
+#define VH_RESULT_WORDS(n) ((size_t)(n) + (n) / 16 + 1)
 static uint32_t   s_throughput[MAX_GPUS] = { 0 };   // allocated size (tuner maximum)
 static intensity_tuner_t s_tuner[MAX_GPUS];
 
@@ -179,6 +187,23 @@ static bool verthash_selftest(int thr_id)
 	return selftest_gate(thr_id, "verthash", passed);
 }
 
+// Candidates of a split batch as offsets into the batch.
+static uint32_t verthash_split_results(int thr_id, uint32_t regions, uint32_t stride, uint32_t batch,
+                                       std::vector<uint32_t> &raw, std::vector<uint32_t> &offs)
+{
+	offs.clear();
+	raw.assign((size_t) batch + regions, 0);
+	if (cudaMemcpy(raw.data(), d_results[thr_id], raw.size() * sizeof(uint32_t), cudaMemcpyDeviceToHost) != cudaSuccess)
+		return 0;
+	for (uint32_t k = 0; k < regions; k++) {
+		const size_t at = (size_t) k * stride;
+		const uint32_t c = min(raw[at], min(stride - 1, batch - k * (stride - 1)));
+		for (uint32_t r = 1; r <= c; r++)
+			offs.push_back(k * (stride - 1) + raw[at + r]);
+	}
+	return (uint32_t) offs.size();
+}
+
 static int verthash_cmp_u32(const void *a, const void *b)
 {
 	const uint32_t x = *(const uint32_t *) a, y = *(const uint32_t *) b;
@@ -247,7 +272,7 @@ extern "C" int scanhash_verthash(int thr_id, struct work *work, uint32_t max_non
 		}
 		cudaMalloc(&d_iohashes[thr_id], (size_t) throughput * 4 * sizeof(uint2));
 		cudaMalloc(&d_kstates[thr_id], 8 * 25 * sizeof(uint2));
-		cudaMalloc(&d_results[thr_id], (size_t)(throughput + 1) * sizeof(uint32_t));
+		cudaMalloc(&d_results[thr_id], VH_RESULT_WORDS(throughput) * sizeof(uint32_t));
 		s_throughput[thr_id] = throughput;
 		CUDA_LOG_ERROR();
 
@@ -284,13 +309,22 @@ extern "C" int scanhash_verthash(int thr_id, struct work *work, uint32_t max_non
 	verthash_cuda_precompute(d_kstates[thr_id]);
 
 	const uint32_t Htarg = ptarget[7];
+	std::vector<uint32_t> split_raw, split_offs;
 
 	do {
 		if (pdata[19] >= max_nonce)
 			break;
-		const uint32_t tuned = intensity_tuner_running(&s_tuner[thr_id])
-		                     ? intensity_tuner_size(&s_tuner[thr_id])
-		                     : intensity_tuner_chosen(&s_tuner[thr_id]);
+		// not while tuning: the second algo would distort the samples
+		if (!intensity_tuner_running(&s_tuner[thr_id]))
+			dual_attach(thr_id);
+		dual_split split;
+		const bool dual = dual_batch_begin(thr_id, &split);
+		uint32_t tuned = intensity_tuner_running(&s_tuner[thr_id])
+		               ? intensity_tuner_size(&s_tuner[thr_id])
+		               : intensity_tuner_chosen(&s_tuner[thr_id]);
+		// larger split batches: fewer drained slots at the batch ends
+		if (dual)
+			tuned = min(2 * tuned, s_throughput[thr_id]);
 		// n = real nonces of this launch, clamped to the end of the range. The
 		// launch itself stays a multiple of 256 (exact grids, no bounds guard in the
 		// IO kernel); tuned is one, so batch <= tuned <= the allocated maximum.
@@ -298,15 +332,23 @@ extern "C" int scanhash_verthash(int thr_id, struct work *work, uint32_t max_non
 		const uint32_t n = (uint32_t) min((uint64_t) tuned, (uint64_t) max_nonce - pdata[19]);
 		const uint32_t batch = (n + 255u) & ~255u;
 		const double t_batch = tuner_now();
-
-		cudaMemset(d_results[thr_id], 0, sizeof(uint32_t));
-		verthash_cuda_hash(d_iohashes[thr_id], d_kstates[thr_id], d_memory[thr_id],
-		                   d_memory_odd[thr_id], endiandata[18], pdata[19], batch,
-		                   d_results[thr_id], Htarg);
-		cudaDeviceSynchronize();
-
 		uint32_t nres = 0;
-		cudaMemcpy(&nres, d_results[thr_id], sizeof(uint32_t), cudaMemcpyDeviceToHost);
+
+		if (dual) {
+			uint32_t stride = 0;
+			const uint32_t regions = verthash_cuda_hash_split(&split, d_iohashes[thr_id], d_kstates[thr_id],
+				d_memory[thr_id], d_memory_odd[thr_id], endiandata[18], pdata[19], batch,
+				d_results[thr_id], Htarg, &stride);
+			nres = verthash_split_results(thr_id, regions, stride, batch, split_raw, split_offs);
+		} else {
+			cudaMemset(d_results[thr_id], 0, sizeof(uint32_t));
+			verthash_cuda_hash(d_iohashes[thr_id], d_kstates[thr_id], d_memory[thr_id],
+			                   d_memory_odd[thr_id], endiandata[18], pdata[19], batch,
+			                   d_results[thr_id], Htarg);
+			cudaDeviceSynchronize();
+			cudaMemcpy(&nres, d_results[thr_id], sizeof(uint32_t), cudaMemcpyDeviceToHost);
+		}
+		dual_batch_end(thr_id);
 		if (nres > batch) nres = batch;
 
 		// A batch that found something pays a host re-verify, and a clamped last
@@ -315,7 +357,10 @@ extern "C" int scanhash_verthash(int thr_id, struct work *work, uint32_t max_non
 
 		if (nres && bench_algo < 0) {
 			uint32_t *offs = (uint32_t *) malloc((size_t) nres * sizeof(uint32_t));
-			cudaMemcpy(offs, d_results[thr_id] + 1, (size_t) nres * sizeof(uint32_t), cudaMemcpyDeviceToHost);
+			if (dual)
+				memcpy(offs, split_offs.data(), (size_t) nres * sizeof(uint32_t));
+			else
+				cudaMemcpy(offs, d_results[thr_id] + 1, (size_t) nres * sizeof(uint32_t), cudaMemcpyDeviceToHost);
 			// slots are in atomicAdd order: check in nonce order, so the two
 			// reported are the lowest valid ones and every later candidate lies
 			// above the resume point (the next scan finds it again)

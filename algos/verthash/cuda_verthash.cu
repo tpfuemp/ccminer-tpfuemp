@@ -20,6 +20,7 @@
 #include <cuda_runtime.h>
 #include <stdint.h>
 #include "cuda/sha3_device.cuh"
+#include "core/dual/dual_primary.h"
 
 typedef unsigned int uint;
 
@@ -314,3 +315,55 @@ void verthash_cuda_hash(uint2 *d_iohashes, const uint2 *d_kstates, const uint2 *
 }
 
 } // extern "C"
+
+/* Dual mining: the batch as small IO launches. Each has its own result region
+ * (count + offsets relative to the launch): region k starts at k * (*stride) and
+ * covers the nonces from k * (*stride - 1). Returns the number of regions. */
+uint32_t verthash_cuda_hash_split(const struct dual_split *sp, uint2 *d_iohashes, const uint2 *d_kstates,
+                                  const uint2 *d_memory, const uint2 *d_memory_odd,
+                                  uint32_t in18, uint32_t firstNonce, uint32_t nonces,
+                                  uint32_t *d_results, uint32_t target, uint32_t *stride)
+{
+	const uint32_t step = sp->blocks * VH_GROUPS;
+	const uint32_t regions = (nonces + step - 1) / step;
+	cudaEvent_t hashed;
+
+	*stride = step + 1;
+	/* non-blocking streams do not wait for the uploads on the default stream */
+	cudaStreamSynchronize(NULL);
+	cudaMemsetAsync(d_results, 0, (size_t)(nonces + regions) * sizeof(uint32_t), sp->stream[0]);
+	verthash_gpu_sha3_256<<<nonces / 256, 256, 0, sp->stream[0]>>>(d_iohashes, in18, firstNonce);
+	if (cudaEventCreateWithFlags(&hashed, cudaEventDisableTiming) == cudaSuccess) {
+		cudaEventRecord(hashed, sp->stream[0]);
+		for (int i = 1; i < sp->nstreams; i++)
+			cudaStreamWaitEvent(sp->stream[i], hashed, 0);
+		cudaEventDestroy(hashed);   // released once it has completed
+	} else
+		cudaStreamSynchronize(sp->stream[0]);
+
+	for (uint32_t k = 0; k < regions; k++) {
+		const uint32_t o = k * step;
+		const uint32_t blocks = ((nonces - o < step) ? nonces - o : step) / VH_GROUPS;
+		uint2 *io = d_iohashes + 4 * (size_t) o;
+		uint32_t *res = d_results + (size_t) k * (step + 1);
+		const cudaStream_t s = sp->stream[k % sp->nstreams];
+		if (d_memory_odd) {
+			if (s_magic_add)
+				verthash_gpu_io<true, true><<<blocks, VH_WORK_SIZE, 0, s>>>(
+					io, d_kstates, d_memory, d_memory_odd, firstNonce + o, res, target);
+			else
+				verthash_gpu_io<false, true><<<blocks, VH_WORK_SIZE, 0, s>>>(
+					io, d_kstates, d_memory, d_memory_odd, firstNonce + o, res, target);
+		} else {
+			if (s_magic_add)
+				verthash_gpu_io<true, false><<<blocks, VH_WORK_SIZE, 0, s>>>(
+					io, d_kstates, d_memory, NULL, firstNonce + o, res, target);
+			else
+				verthash_gpu_io<false, false><<<blocks, VH_WORK_SIZE, 0, s>>>(
+					io, d_kstates, d_memory, NULL, firstNonce + o, res, target);
+		}
+	}
+	for (int i = 0; i < sp->nstreams; i++)
+		cudaStreamSynchronize(sp->stream[i]);
+	return regions;
+}

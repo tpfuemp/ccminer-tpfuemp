@@ -392,6 +392,8 @@
     <ClCompile Include="algos\progpow_multi\ppmulti_bridge.cpp" />
     <ClCompile Include="core\gpu\nvapi.cpp" />
     <ClCompile Include="core\gpu\nvsettings.cpp" />
+    <ClCompile Include="core\dual\dual.cpp" />
+    <ClCompile Include="core\dual\dual_stratum.cpp" />
     <ClCompile Include="core\pools.cpp" />
     <ClCompile Include="sph\sha256_Y.c" />
     <ClCompile Include="sph\yescrypt-common.c" />
@@ -581,6 +583,9 @@
     <ClInclude Include="algos\heavy\heavy.h" />
     <ClInclude Include="algos\heavy\hefty1.h" />
     <ClInclude Include="algos.h" />
+    <ClInclude Include="core\dual\dual.h" />
+    <ClInclude Include="core\dual\dual_internal.h" />
+    <ClInclude Include="core\dual\dual_primary.h" />
     <ClInclude Include="core\api\api_control.h" />
     <ClInclude Include="core\api\api_metrics.h" />
     <ClInclude Include="core\api\api_model.h" />

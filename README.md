@@ -171,6 +171,9 @@ Select with `-a <name>`. Common aliases are shown in parentheses.
 | `power2b` (`yespower-b2b`) | yespower-b2b: BLAKE2b head/tail (MicroBitcoin) |
 | `zr5` (`ziftr`) | ZR5 (ZiftrCoin) |
 
+A second algo can run beside `verthash` on Pascal GPUs: `--dual-algo sha512256d` or `sha3t`, with its own pool in
+`--dual-url`, `--dual-user` and `--dual-pass`. See [core/dual/README.md](core/dual/README.md).
+
 The yespower coins share one `-a` name and differ only in `(N, r, pers)`, which
 the algo name alone cannot carry. Select one either with its own alias
 (`yespowersugar`, `sugarchain`, `yespowerurx`, `yespowerltncg`, `yespowermgpc`,

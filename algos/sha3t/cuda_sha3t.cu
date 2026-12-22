@@ -166,10 +166,9 @@ void sha3t_cpu_hash_80(int thr_id, uint32_t threads, uint32_t startNonce,
  *
  * SHA3-256 differs from Keccak-256 only in s[10] = 6 (vs 1).
  * Everything else is structurally identical to keccak256_setBlock_80. */
-__host__
-void sha3t_setBlock_80(uint64_t *endiandata)
+static void sha3t_prehash(const uint64_t *endiandata, uint64_t mid[17], uint64_t msg[6])
 {
-	uint64_t mid[17], s[25];
+	uint64_t s[25];
 	uint64_t t[5], u[5];
 
 	s[10] = 6;                          /* NIST SHA3-256 domain separator */
@@ -201,18 +200,44 @@ void sha3t_setBlock_80(uint64_t *endiandata)
 	mid[15] = ROTL64(u[1], 10);
 	mid[16] = ROTL64(endiandata[7] ^ u[2], 6);
 
-	CUDA_SAFE_CALL(cudaMemcpyToSymbol(c_sha3t_mid, mid,
-	               17 * sizeof(uint64_t), 0, cudaMemcpyHostToDevice));
-
-	uint64_t msg[6];
 	msg[0] = endiandata[9];
 	msg[1] = endiandata[4];
 	msg[2] = endiandata[8];
 	msg[3] = endiandata[5];
 	msg[4] = endiandata[3];
 	msg[5] = endiandata[0];
+}
+
+__host__
+void sha3t_setBlock_80(uint64_t *endiandata)
+{
+	uint64_t mid[17], msg[6];
+	sha3t_prehash(endiandata, mid, msg);
+	CUDA_SAFE_CALL(cudaMemcpyToSymbol(c_sha3t_mid, mid,
+	               17 * sizeof(uint64_t), 0, cudaMemcpyHostToDevice));
 	CUDA_SAFE_CALL(cudaMemcpyToSymbol(c_sha3t_msg, msg,
 	               6 * sizeof(uint64_t), 0, cudaMemcpyHostToDevice));
+}
+
+/* Dual mining: everything on the caller's stream, errors stay in cudaGetLastError(). */
+__host__
+void sha3t_dual_set_job(cudaStream_t stream, const uint32_t *data)
+{
+	uint32_t _ALIGN(64) endiandata[20];
+	uint64_t mid[17], msg[6];
+	for (int k = 0; k < 19; k++)
+		be32enc(&endiandata[k], data[k]);
+	endiandata[19] = 0;
+	sha3t_prehash((uint64_t*) endiandata, mid, msg);
+	cudaMemcpyToSymbolAsync(c_sha3t_mid, mid, sizeof(mid), 0, cudaMemcpyHostToDevice, stream);
+	cudaMemcpyToSymbolAsync(c_sha3t_msg, msg, sizeof(msg), 0, cudaMemcpyHostToDevice, stream);
+}
+
+__host__
+void sha3t_dual_launch(cudaStream_t stream, uint32_t startNonce, uint32_t threads, uint32_t *d_res, uint64_t target)
+{
+	sha3t_gpu_hash_80<<<(threads + TPB - 1) / TPB, TPB, 0, stream>>>(threads, startNonce, d_res,
+		make_uint2((uint32_t) target, (uint32_t)(target >> 32)));
 }
 
 __host__

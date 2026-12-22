@@ -377,6 +377,7 @@ static int h_algos(const api_request *req, void *ctx, json_t **out, char *e, siz
 		json_t *a = json_object();
 		if (!a) continue;
 		json_object_set_new(a, "name", json_string(algo_names[i]));
+		json_object_set_new(a, "dual", dual_role(i) ? json_string(dual_role(i)) : json_null());
 
 		size_t pcount = 0;
 		const char **pnames = api_ctl_algo_params(i, &pcount);
@@ -811,6 +812,7 @@ static json_t *ctl_state_object(void)
 	json_object_set_new(c, "min_interval_s", json_integer(api_ctl_min_interval()));
 	json_object_set_new(c, "ready_for_switch", json_boolean(api_ctl_ready_for_switch()));
 	json_object_set_new(c, "last_error", err ? json_string(err) : json_null());
+	json_object_set_new(c, "dual", api_build_dual_json());
 	return c;
 }
 
@@ -951,6 +953,61 @@ static bool param_to_string(json_t *v, char *buf, size_t buflen, char *e, size_t
 	return false;
 }
 
+/* `dual`: null = off; {intensity} retunes the current second algo; algo + pool
+ * replace it. `target` = the primary algo this request lands on. */
+static bool profile_dual(json_t *jd, int target, struct dual_config *c, char *e, size_t n)
+{
+	dual_config_get(c);
+	if (json_is_null(jd)) {
+		c->algo = -1;
+		return true;
+	}
+	if (!json_is_object(jd)) {
+		snprintf(e, n, "dual must be an object or null");
+		return false;
+	}
+	json_t *jalgo = json_object_get(jd, "algo"), *jpool = json_object_get(jd, "pool");
+	json_t *jint = json_object_get(jd, "intensity");
+	if (!jalgo != !jpool) {
+		snprintf(e, n, "dual.algo and dual.pool go together: send both or neither");
+		return false;
+	}
+	if (jalgo) {
+		if (!json_is_string(jalgo) || algo_to_int((char *) json_string_value(jalgo)) < 0) {
+			snprintf(e, n, "unknown dual.algo");
+			return false;
+		}
+		const char *url = json_string_value(json_object_get(jpool, "url"));
+		const char *user = json_string_value(json_object_get(jpool, "user"));
+		json_t *jpass = json_object_get(jpool, "pass");
+		if (!url || !user || (jpass && !json_is_string(jpass))) {
+			snprintf(e, n, "dual.pool needs the strings url and user, pass is optional");
+			return false;
+		}
+		if (strlen(url) >= sizeof(c->url) || strlen(user) >= sizeof(c->user) ||
+		    (jpass && strlen(json_string_value(jpass)) >= sizeof(c->pass))) {
+			snprintf(e, n, "dual.pool value too long");
+			return false;
+		}
+		c->algo = algo_to_int((char *) json_string_value(jalgo));
+		c->intensity = DUAL_DEFAULT_INTENSITY;
+		snprintf(c->url, sizeof(c->url), "%s", url);
+		snprintf(c->user, sizeof(c->user), "%s", user);
+		snprintf(c->pass, sizeof(c->pass), "%s", jpass ? json_string_value(jpass) : "x");
+	} else if (c->algo < 0) {
+		snprintf(e, n, "no second algo is configured: send dual.algo and dual.pool");
+		return false;
+	}
+	if (jint) {
+		if (!json_is_integer(jint)) {
+			snprintf(e, n, "dual.intensity must be an integer");
+			return false;
+		}
+		c->intensity = (int) json_integer_value(jint);
+	}
+	return dual_primary_allowed(target, e, n) && dual_config_check(c, e, n);
+}
+
 static int h_control_profile(const api_request *req, void *ctx, json_t **out, char *e, size_t n)
 {
 	(void) ctx;
@@ -965,13 +1022,14 @@ static int h_control_profile(const api_request *req, void *ctx, json_t **out, ch
 	json_t *jpool   = json_object_get(body, "pool");
 	json_t *jparams = json_object_get(body, "params");
 	json_t *jrun    = json_object_get(body, "run");
+	json_t *jdual   = json_object_get(body, "dual");
 
 	int wait_ms = 10000;
 	if (!ctl_wait_ms(body, &wait_ms, e, n)) { json_decref(body); return 400; }
 
-	if (!jalgo && !jpool && !jparams && !jrun) {
+	if (!jalgo && !jpool && !jparams && !jrun && !jdual) {
 		json_decref(body);
-		snprintf(e, n, "body must contain at least one of algo, pool, params, run");
+		snprintf(e, n, "body must contain at least one of algo, pool, params, run, dual");
 		return 400;
 	}
 
@@ -1104,7 +1162,23 @@ static int h_control_profile(const api_request *req, void *ctx, json_t **out, ch
 		p.has_run = true;
 	}
 
+	if (jdual) {
+		int target = p.has_algo ? p.algo : (int) opt_algo;
+		if (!p.has_algo && p.has_pool_index && p.pool_index < num_pools && pools[p.pool_index].algo >= 0)
+			target = pools[p.pool_index].algo;
+		if (!profile_dual(jdual, target, &p.dual, e, n)) {
+			json_decref(body);
+			return 400;
+		}
+		p.has_dual = true;
+	}
+	const bool dual_only = jdual && !jalgo && !jpool && !jparams && !jrun;
+
 	json_decref(body);
+
+	/* does not park the primary */
+	if (dual_only)
+		return ctl_reply(api_ctl_dual(&p.dual), true, out, e, n);
 
 	char err[192] = { 0 };
 	const ctl_result_t rc = api_ctl_profile(&p, wait_ms, err, sizeof(err));

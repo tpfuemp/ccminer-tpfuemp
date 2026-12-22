@@ -15,6 +15,7 @@
 #include "algos.h"
 #include "core/gpu/nvml.h"
 #include "api_control.h"
+#include "core/dual/dual.h"
 #include "api_model.h"
 
 #ifdef WIN32
@@ -99,15 +100,22 @@ void api_collect_summary(struct api_summary_snapshot *s)
 
 int api_format_summary_binary(const struct api_summary_snapshot *s, char *out, size_t outlen)
 {
+	char dual[192] = { 0 };
+	struct dual_status d;
+	dual_get_status(&d);
+	/* record unchanged without a second algo */
+	if (d.configured)
+		snprintf(dual, sizeof(dual), ";DALGO=%s;DSTATE=%s;DKHS=%.2f;DACC=%u;DREJ=%u",
+			d.algo, d.state, d.hashrate_hs / 1000., d.accepted, d.rejected);
 	return snprintf(out, outlen, "NAME=%s;VER=%s;API=%s;"
 		"ALGO=%s;GPUS=%d;KHS=%.2f;SOLV=%d;ACC=%d;REJ=%d;"
 		"ACCMN=%.3f;DIFF=%.6f;NETKHS=%.0f;"
-		"POOLS=%u;WAIT=%u;UPTIME=%.0f;TS=%u|",
+		"POOLS=%u;WAIT=%u;UPTIME=%.0f;TS=%u%s|",
 		s->name, s->version, s->api_version,
 		s->algo, s->gpus, s->khs,
 		s->solved, s->accepted, s->rejected,
 		s->accps, s->diff, s->netkhs,
-		s->pools, s->wait_time, s->uptime, s->ts);
+		s->pools, s->wait_time, s->uptime, s->ts, dual);
 }
 
 /* ------------------------------------------------- per-thread (GPU) status */
@@ -390,6 +398,32 @@ json_t *api_build_miner_json(void)
 	return m;
 }
 
+json_t *api_build_dual_json(void)
+{
+	struct dual_status d;
+	dual_get_status(&d);
+	json_t *o = d.configured ? json_object() : NULL, *shares = o ? json_object() : NULL;
+	if (!shares) {
+		if (o) json_decref(o);
+		return json_null();
+	}
+	json_object_set_new(o, "algo", json_string(d.algo));
+	json_object_set_new(o, "state", json_string(d.state));
+	json_object_set_new(o, "reason", d.reason[0] ? json_string(d.reason) : json_null());
+	json_object_set_new(o, "intensity", json_integer(d.intensity));
+	json_object_set_new(o, "hashrate_hs", json_real(d.hashrate_hs));
+	json_object_set_new(shares, "accepted", json_integer(d.accepted));
+	json_object_set_new(shares, "rejected", json_integer(d.rejected));
+	json_object_set_new(shares, "stale", json_integer(d.stale));
+	json_object_set_new(o, "shares", shares);
+	json_object_set_new(o, "hw_errors", json_integer(d.hw_errors));
+	json_object_set_new(o, "pool_url", d.url[0] ? json_string(d.url) : json_null());
+	json_object_set_new(o, "pool_connected", json_boolean(d.connected));
+	json_object_set_new(o, "pool_difficulty", jnum_or_null(d.pool_difficulty, d.pool_difficulty > 0.));
+	json_object_set_new(o, "best_share", jnum_or_null(d.best_share, d.best_share > 0.));
+	return o;
+}
+
 json_t *api_build_summary_json(const struct api_summary_snapshot *s)
 {
 	json_t *o = json_object(), *shares = json_object();
@@ -431,6 +465,7 @@ json_t *api_build_summary_json(const struct api_summary_snapshot *s)
 	json_object_set_new(pools_o, "active", json_integer(cur_pooln));
 	json_object_set_new(pools_o, "wait_time_s", json_integer(s->wait_time));
 	json_object_set_new(o, "pools", pools_o);
+	json_object_set_new(o, "dual", api_build_dual_json());
 
 	return o;
 }
@@ -633,6 +668,27 @@ void api_collect_metrics(api_metrics_input *in)
 		d->fan_pct   = (double) cgpu->monitor.gpu_fan;
 		d->has_hw_errors = true;
 		d->hw_errors = cgpu->hw_errors;
+	}
+
+	struct dual_status dual;
+	dual_get_status(&dual);
+	if (dual.configured) {
+		static char dual_algo[64];
+		snprintf(dual_algo, sizeof(dual_algo), "%s", dual.algo);
+		in->dual_algo = dual_algo;
+		in->dual_active = !strcmp(dual.state, "running");
+		in->dual_hashrate_hs = dual.hashrate_hs;
+		/* a new second algo restarts its counters: accumulate, as above */
+		static uint64_t tot[3];
+		static uint32_t seen[3];
+		const uint32_t now[3] = { dual.accepted, dual.rejected, dual.stale };
+		for (int i = 0; i < 3; i++) {
+			tot[i] += now[i] >= seen[i] ? now[i] - seen[i] : now[i];
+			seen[i] = now[i];
+		}
+		in->dual_accepted = tot[0];
+		in->dual_rejected = tot[1];
+		in->dual_stale = tot[2];
 	}
 
 	for (int p = 0; p < num_pools && in->npools < API_METRICS_MAX_POOLS; p++) {

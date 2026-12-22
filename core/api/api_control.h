@@ -19,6 +19,8 @@
 #include <stdint.h>
 #include <time.h>
 
+#include "core/dual/dual.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -132,6 +134,9 @@ typedef struct {
 	bool has_run;
 	ctl_state_t run;
 
+	bool has_dual;                 /* second algo: applied after the rest, algo -1 = off */
+	struct dual_config dual;
+
 	int  nparams;
 	char pname[CTL_MAX_PARAMS][CTL_PARAM_NAME_MAX];
 	char pvalue[CTL_MAX_PARAMS][CTL_PARAM_VALUE_MAX];
@@ -142,6 +147,9 @@ typedef struct {
  * 400 and must not reach the barrier. */
 bool api_ctl_param_check(int algo, const char *name, const char *value,
                          char *err, size_t errlen);
+
+/* Second algo only: applied at once, without parking the primary. */
+ctl_result_t api_ctl_dual(const struct dual_config *c);
 
 ctl_result_t api_ctl_profile(const ctl_profile_req *req, int wait_ms,
                              char *err, size_t errlen);

@@ -67,14 +67,19 @@ void sha512256d_free(int thr_id)
 	armed[thr_id] = false; // a re-init must memset the fresh allocation
 }
 
-__host__
-void sha512256d_setBlock_80(const uint32_t *pdata)
+static void sha512256d_prehash(const uint32_t *pdata, uint64_t hdr[10], uint64_t pre[10])
 {
-	uint64_t hdr[10], pre[10];
 	for (int i = 0; i < 9; i++)
 		hdr[i] = ((uint64_t) pdata[2*i] << 32) | pdata[2*i + 1];
 	hdr[9] = (uint64_t) pdata[18] << 32;
 	sha512_prehash_split_host(hdr, pre);
+}
+
+__host__
+void sha512256d_setBlock_80(const uint32_t *pdata)
+{
+	uint64_t hdr[10], pre[10];
+	sha512256d_prehash(pdata, hdr, pre);
 	CUDA_SAFE_CALL(cudaMemcpyToSymbol(c_header, hdr, sizeof(hdr), 0, cudaMemcpyHostToDevice));
 	CUDA_SAFE_CALL(cudaMemcpyToSymbol(c_pre, pre, sizeof(pre), 0, cudaMemcpyHostToDevice));
 }
@@ -172,6 +177,22 @@ void sha512256d_hash_80(int thr_id, uint32_t threads, uint32_t startNonce, uint6
 	if (resNonces[0] == resNonces[1]) {
 		resNonces[1] = UINT32_MAX;
 	}
+}
+
+/* Dual mining: everything on the caller's stream, errors stay in cudaGetLastError(). */
+__host__
+void sha512256d_dual_set_job(cudaStream_t stream, const uint32_t *data)
+{
+	uint64_t hdr[10], pre[10];
+	sha512256d_prehash(data, hdr, pre);
+	cudaMemcpyToSymbolAsync(c_header, hdr, sizeof(hdr), 0, cudaMemcpyHostToDevice, stream);
+	cudaMemcpyToSymbolAsync(c_pre, pre, sizeof(pre), 0, cudaMemcpyHostToDevice, stream);
+}
+
+__host__
+void sha512256d_dual_launch(cudaStream_t stream, uint32_t startNonce, uint32_t threads, uint32_t *d_res, uint64_t targ_q3)
+{
+	sha512256d_gpu_hash<<<(threads + TPB - 1) / TPB, TPB, 0, stream>>>(threads, startNonce, d_res, targ_q3);
 }
 
 /* Replays `threads` consecutive nonces and returns the checksums for the host to

@@ -150,6 +150,8 @@ int api_format_system_binary(const struct api_system_snapshot *s, char *out, siz
  * per docs/api-rest.md: JSON reports H/s where the binary reported kH/s. */
 
 json_t *api_build_miner_json(void);
+/* The second algo of a dual run, null when none is configured. */
+json_t *api_build_dual_json(void);
 json_t *api_build_summary_json(const struct api_summary_snapshot *s);
 json_t *api_build_thread_json(const struct api_thread_snapshot *s);
 json_t *api_build_pool_json(int index, bool active, const struct api_pool_snapshot *s);

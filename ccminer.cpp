@@ -43,6 +43,7 @@
 #include "miner.h"
 #include "algos.h"
 #include "core/api/api_control.h"
+#include "core/dual/dual.h"
 #include "algos/sia/sia-rpc.h"
 #include "algos/cryptonight/xmr-rpc.h"
 #include "sph/sph_sha3d.h"
@@ -110,7 +111,7 @@ static bool opt_background = false;
 bool opt_quiet = false;
 int opt_maxlograte = 3;
 static int opt_retries = -1;
-static int opt_fail_pause = 30;
+int opt_fail_pause = 30;
 int opt_time_limit = -1;
 int opt_shares_limit = -1;
 time_t firstwork_time = 0;
@@ -191,6 +192,7 @@ pthread_mutex_t stratum_work_lock;
 char *opt_cert;
 bool opt_no_strict_ssl = false;
 char *opt_verthash_data = NULL;  // --verthash-data <path> to verthash.dat
+static struct dual_config dual_opts = { -1, DUAL_DEFAULT_INTENSITY, "", "", "x" };  // --dual-*
 bool opt_gen_verthash_data = false;  // --generate-verthash-dat: (re)create it, then exit
 // verthash.dat generator / loader (algos/verthash/verthash-data.cpp)
 extern "C" {
@@ -435,6 +437,14 @@ Options:\n\
       --cert=FILE       certificate for mining server using SSL\n\
       --verthash-data=FILE  path to verthash.dat (verthash; default ./verthash.dat)\n\
       --generate-verthash-dat  (re)create the verthash.dat at --verthash-data, then exit\n\
+      --dual-algo=ALGO  mine a second algo beside -a (sha512256d, sha3t);\n\
+                          only with -a verthash on Pascal GPUs so far\n\
+      --dual-url=URL    pool of the second algo (stratum+tcp:// or stratum+ssl://)\n\
+      --dual-user=USER  user for that pool\n\
+      --dual-pass=PASS  password for that pool (default: x)\n\
+      --dual-intensity=N  1-100, percent of the time the second algo may use (default: 100)\n\
+      --dual-force      also allow verthash on Ampere GPUs, where it loses more\n\
+                          than it should (for tests)\n\
   -x, --proxy=[PROTOCOL://]HOST[:PORT]  connect through a proxy\n\
   -t, --threads=N       number of miner threads (default: number of nVidia GPUs)\n\
   -r, --retries=N       number of times to retry if a network call fails\n\
@@ -605,6 +615,12 @@ struct option options[] = {
 	{ "threads", 1, NULL, 't' },
 	{ "verthash-data", 1, NULL, 1099 },
 	{ "generate-verthash-dat", 0, NULL, 1210 },
+	{ "dual-algo", 1, NULL, 1220 },
+	{ "dual-url", 1, NULL, 1221 },
+	{ "dual-user", 1, NULL, 1222 },
+	{ "dual-pass", 1, NULL, 1223 },
+	{ "dual-intensity", 1, NULL, 1224 },
+	{ "dual-force", 0, NULL, 1225 },
 	{ "vote", 1, NULL, 1022 },
 	{ "trust-pool", 0, NULL, 1023 },
 	{ "timeout", 1, NULL, 'T' },
@@ -754,6 +770,7 @@ void proper_exit(int reason)
 	/* Release parked threads before CUDA teardown and join the control
 	 * worker while its wait can still see abort_flag. */
 	api_ctl_shutdown();
+	dual_shutdown();
 	usleep(200 * 1000);
 	cuda_shutdown();
 
@@ -4733,6 +4750,28 @@ void parse_arg(int key, char *arg)
 		free(opt_verthash_data);
 		opt_verthash_data = strdup(arg);
 		break;
+	case 1220: /* --dual-algo */
+		dual_opts.algo = algo_to_int(arg);
+		if (dual_opts.algo < 0) {
+			fprintf(stderr, "unknown algo '%s' for --dual-algo\n", arg);
+			show_usage_and_exit(1);
+		}
+		break;
+	case 1221: /* --dual-url */
+		snprintf(dual_opts.url, sizeof(dual_opts.url), "%s", arg);
+		break;
+	case 1222: /* --dual-user */
+		snprintf(dual_opts.user, sizeof(dual_opts.user), "%s", arg);
+		break;
+	case 1223: /* --dual-pass */
+		snprintf(dual_opts.pass, sizeof(dual_opts.pass), "%s", arg);
+		break;
+	case 1224: /* --dual-intensity */
+		dual_opts.intensity = atoi(arg);
+		break;
+	case 1225: /* --dual-force */
+		opt_dual_force = true;
+		break;
 	case 1210: /* --generate-verthash-dat */
 		opt_gen_verthash_data = true;
 		break;
@@ -5659,6 +5698,15 @@ int main(int argc, char *argv[])
 	}
 #endif
 
+	if (dual_opts.algo >= 0) {
+		char why[128];
+		if (!dual_config_check(&dual_opts, why, sizeof(why))) {
+			applog(LOG_ERR, "dual: %s", why);
+			return EXIT_CODE_USAGE;
+		}
+		dual_configure(&dual_opts);
+	}
+
 	/* start mining threads */
 	for (i = 0; i < opt_n_threads; i++) {
 		thr = &thr_info[i];
@@ -5707,6 +5755,9 @@ int main(int argc, char *argv[])
 
 	if (opt_debug)
 		applog(LOG_DEBUG, "workio thread dead, exiting.");
+
+	/* proper_exit() returns at once here, abort_flag is already set */
+	dual_shutdown();
 
 	proper_exit(EXIT_CODE_OK);
 	return 0;

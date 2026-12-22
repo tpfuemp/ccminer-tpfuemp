@@ -8,6 +8,7 @@
 
 #include "miner.h"
 #include "algos.h"
+#include "core/dual/dual.h"
 #include "algos/nebhash/nebhash.h"
 #include <cuda_runtime.h>
 
@@ -49,6 +50,8 @@ void bench_free()
 // required to switch algos
 void algo_free_all(int thr_id)
 {
+	// stop the second algo first
+	dual_detach(thr_id);
 	// only initialized algos will be freed
 	free_allium(thr_id);
 	free_argon2d1000(thr_id);

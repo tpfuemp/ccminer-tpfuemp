@@ -195,6 +195,12 @@
     <ClCompile Include="ccminer.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="core\dual\dual.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="core\dual\dual_stratum.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="core\pools.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -593,6 +599,15 @@
       <Filter>Header Files\compat</Filter>
     </ClInclude>
     <ClInclude Include="compat\elist.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="core\dual\dual.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="core\dual\dual_internal.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="core\dual\dual_primary.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="core\api\api_control.h">
