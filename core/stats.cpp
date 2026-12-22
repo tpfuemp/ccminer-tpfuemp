@@ -13,9 +13,18 @@
 
 static std::map<uint64_t, stats_data> tlastscans;
 static uint64_t uid = 0;
+static uint32_t since_purge = 0; /* samples since the last algo or pool switch */
+static uint32_t outliers = 0;    /* ignored in a row, all agreeing with each other */
+static double last_outlier = 0.;
 
 #define STATS_AVG_SAMPLES 30
 #define STATS_PURGE_TIMEOUT 120*60 /* 120 mn */
+#define STATS_MAX_OUTLIERS 5
+
+static bool same_rate(double rate, double ref)
+{
+	return rate >= 0.4 * ref && rate <= 1.6 * ref;
+}
 
 extern uint64_t global_hashrate;
 extern int opt_statsavg;
@@ -47,13 +56,25 @@ void stats_remember_speed(int thr_id, uint32_t hashcount, double hashrate, uint8
 	data.hashfound = found;
 	data.hashrate = hashrate;
 	data.difficulty = net_diff ? net_diff : stratum_diff;
-	if (opt_n_threads == 1 && global_hashrate && uid > 10) {
+	since_purge++;
+	if (opt_n_threads == 1 && global_hashrate && since_purge > 10 &&
+	    !same_rate(hashrate, (double) global_hashrate)) {
 		// prevent stats on too high vardiff (erroneous rates)
-		double ratio = (hashrate / (1.0 * global_hashrate));
-		if (ratio < 0.4 || ratio > 1.6)
-			data.ignored = 1;
-	}
+		data.ignored = 1;
+		outliers = outliers && same_rate(hashrate, last_outlier) ? outliers + 1 : 1;
+		last_outlier = hashrate;
+	} else
+		outliers = 0;
 	tlastscans[key] = data;
+
+	if (outliers >= STATS_MAX_OUTLIERS) {
+		// consistent outliers: the average is wrong, restart it from them
+		std::map<uint64_t, stats_data>::reverse_iterator i = tlastscans.rbegin();
+		for (; i != tlastscans.rend(); ++i) {
+			i->second.ignored = !outliers;
+			if (outliers) outliers--;
+		}
+	}
 }
 
 /**
@@ -152,6 +173,7 @@ void stats_purge_old(void)
 void stats_purge_all(void)
 {
 	tlastscans.clear();
+	since_purge = outliers = 0;
 }
 
 /**

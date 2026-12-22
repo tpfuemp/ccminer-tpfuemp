@@ -9,6 +9,11 @@
 #define false   0
 #define true    1
 
+#ifdef _MSC_VER
+/* no __STDC_VERSION__ by default; same size as the C++ bool */
+#define bool _Bool
+#else
 #define bool int
+#endif
 
 #endif
