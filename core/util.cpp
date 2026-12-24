@@ -23,6 +23,7 @@
 #include <jansson.h>
 #include <curl/curl.h>
 #include <openssl/bn.h>
+#include <openssl/rand.h>
 #include <sys/stat.h>
 #include <time.h>
 #ifdef WIN32
@@ -2165,6 +2166,19 @@ static bool stratum_parse_extranonce(struct stratum_ctx *sctx, json_t *params, i
 		applog(LOG_ERR, "Failed to get extranonce1");
 		goto out;
 	}
+	/* A ProgPoW pool may leave the whole nonce to the miner (empty prefix). Take a
+	 * random 2-byte prefix then, so that several rigs do not scan the same range. */
+	char own_prefix[5];
+	if (!*xnonce1 && is_progpow_algo(opt_algo) && opt_algo != ALGO_XHASH) {
+		uchar r[2];
+		if (RAND_bytes(r, sizeof(r)) != 1) {
+			applog(LOG_ERR, "ProgPoW: could not choose a nonce prefix");
+			goto out;
+		}
+		snprintf(own_prefix, sizeof(own_prefix), "%02x%02x", r[0], r[1]);
+		xnonce1 = own_prefix;
+	}
+
 	if (opt_algo == ALGO_VERUS) {
 		/* the miner owns the rest of the 32-byte nNonce, whatever the pool
 		 * declares; only 7 extranonce1 bytes reach the hashed nonce space */
@@ -2859,6 +2873,7 @@ static bool xhash_stratum_notify(struct stratum_ctx *sctx, json_t *params)
 static bool kawpow_stratum_set_target(struct stratum_ctx *sctx, json_t *params)
 {
 	const char *tgt = json_string_value(json_array_get(params, 0));
+	if (tgt && !strncmp(tgt, "0x", 2)) tgt += 2;
 	if (!tgt || strlen(tgt) != 64) {
 		applog(LOG_ERR, "KawPoW set_target: invalid target");
 		return false;
