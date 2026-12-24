@@ -87,6 +87,7 @@ algos/yespower/yespower.cu cuda/salsa_device.cuh cuda/pwxform_device.cuh cuda/bl
 			  algos/odocrypt/odocrypt_host.cpp algos/odocrypt/odocrypt_jit.cpp algos/odocrypt/cuda_odocrypt.cu \
 			  algos/heavyhash/heavyhash.cu \
 			  algos/mercahash/mercahash.cu algos/mercahash/mercahash_ref.cpp \
+			  algos/fdcxhash/fdcxhash.cu algos/fdcxhash/fdcxhash_ref.cpp \
 			  algos/heavyhash/cuda_heavyhash.cu \
 			  algos/heavyhash/keccak_tiny.c \
 			  algos/heavyhash/heavyhash-gate.c \

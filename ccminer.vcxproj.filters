@@ -491,6 +491,7 @@
       <Filter>Source Files\balloon</Filter>
     </ClCompile>
     <ClCompile Include="algos\mercahash\mercahash_ref.cpp" />
+    <ClCompile Include="algos\fdcxhash\fdcxhash_ref.cpp" />
     <ClCompile Include="algos\balloon\balloon_selftest.cpp">
       <Filter>Source Files\balloon</Filter>
     </ClCompile>
@@ -1406,6 +1407,7 @@
     </CudaCompile>
     <CudaCompile Include="algos/heavyhash/heavyhash.cu" />
     <CudaCompile Include="algos/mercahash/mercahash.cu" />
+    <CudaCompile Include="algos/fdcxhash/fdcxhash.cu" />
     <CudaCompile Include="algos/heavyhash/cuda_heavyhash.cu" />
     <CudaCompile Include="algos\sha3d\sha3d.cu">
       <Filter>Source Files\CUDA\keccak</Filter>

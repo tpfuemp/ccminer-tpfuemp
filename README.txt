@@ -59,6 +59,7 @@ its command line interface and options.
                           equihash192         Equihash 192/7 (alias equihash192_7)
                           evohash             EvoAI
                           evrprogpow          EvrProgPow (Evrmore)
+                          fdcxhash            FDCXHash (FearDC), 6 GB cards and up
                           firopow             FiroPoW (Firo, StakeCube)
                           flex                Flex (Kylacoin, Lyncoin)
                           fresh               Freshcoin (Shavite-80)

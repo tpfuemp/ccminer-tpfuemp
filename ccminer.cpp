@@ -317,6 +317,7 @@ Options:\n\
 			equihash192	Equihash 192/7\n\
 			evohash		EvoAI\n\
 			evrprogpow	EvrProgPow (Evrmore)\n\
+			fdcxhash	FDCXHash (FearDC), 6 GB cards and up\n\
 			firopow		FiroPoW (Firo, StakeCube)\n\
 			flex		Flex (Kylacoin, Lyncoin)\n\
 			fresh		Freshcoin (shavite 80)\n\
@@ -1236,6 +1237,10 @@ static bool submit_upstream_work(CURL *curl, struct work *work)
 		pthread_mutex_lock(&g_work_lock);
 		if (strlen(work->job_id + 8))
 			stale_work = strncmp(work->job_id + 8, g_work.job_id + 8, sizeof(g_work.job_id) - 8);
+		/* without the clean flag, a replaced job for the same block is still valid */
+		if (stale_work && opt_algo == ALGO_FDCXHASH && !stratum.job.clean &&
+		    !memcmp(&work->data[1], &g_work.data[1], 32))
+			stale_work = false;
 		if (stale_work) {
 			pool->stales_count++;
 			if (opt_debug) applog(LOG_DEBUG, "outdated job %s, new %s stales=%d",
@@ -3201,6 +3206,7 @@ static void *miner_thread(void *userdata)
 				minmax = 0x40000000U;
 				break;
 			case ALGO_BLAKE2B:
+			case ALGO_FDCXHASH:
 			case ALGO_KECCAK:
 			case ALGO_KECCAKC:
 			case ALGO_LBRY:
@@ -3529,6 +3535,9 @@ static void *miner_thread(void *userdata)
 			break;
 		case ALGO_MERCAHASH:
 			rc = scanhash_mercahash(thr_id, &work, max_nonce, &hashes_done);
+			break;
+		case ALGO_FDCXHASH:
+			rc = scanhash_fdcxhash(thr_id, &work, max_nonce, &hashes_done);
 			break;
 		case ALGO_HOOSAT:
 			rc = scanhash_hoosat(thr_id, &work, max_nonce, &hashes_done);

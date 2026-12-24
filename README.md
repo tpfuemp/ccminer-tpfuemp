@@ -71,6 +71,7 @@ Select with `-a <name>`. Common aliases are shown in parentheses.
 | `equihash192` (`equihash192_7`) | Equihash 192/7 |
 | `evohash` | EvoAI |
 | `evrprogpow` | EvrProgPow (Evrmore) |
+| `fdcxhash` | FDCXHash (FearDC), 6 GB cards and up |
 | `firopow` | FiroPoW (Firo, StakeCube) |
 | `flex` | Flex (Kylacoin, Lyncoin) |
 | `fresh` | Freshcoin (Shavite-80) |
