@@ -340,6 +340,7 @@ static void curvehash_init(int thr_id)
         gpulog(LOG_ERR, thr_id, "curvehash: out of memory for the %.0f MB window table",
                (double)CURVE_GTABLE_BYTES / 1048576.0);
         proper_exit(EXIT_CODE_SW_INIT_ERROR);
+        return;
     }
     curvehash_build_window_table(tbl, 16);
     CUDA_SAFE_CALL(cudaMemcpy(d_gtable[thr_id], tbl, CURVE_GTABLE_BYTES, cudaMemcpyHostToDevice));
@@ -351,6 +352,7 @@ static void curvehash_init(int thr_id)
     if (!st_ok) {
         gpulog(LOG_ERR, thr_id, "curvehash: refusing to start after a failed self-test");
         proper_exit(EXIT_CODE_SW_INIT_ERROR);
+        return;
     }
 
     init_done[thr_id] = true;
@@ -367,6 +369,8 @@ extern "C" int scanhash_curvehash(int thr_id, struct work *work, uint32_t max_no
 
     if (!init_done[thr_id])
         curvehash_init(thr_id);
+    if (!init_done[thr_id])
+        return -1; /* init failed while the miner is exiting */
 
     /* the sm_61 shape needs 2^18 nonces per launch to fill the GPU; -i overrides */
     uint32_t throughput = cuda_default_throughput(thr_id, curve_tpb[thr_id] == 320 ? 1U << 18 : 1U << 16);
@@ -395,6 +399,7 @@ extern "C" int scanhash_curvehash(int thr_id, struct work *work, uint32_t max_no
             if (!curvehash_differential(thr_id, pdata, fault)) {
                 gpulog(LOG_ERR, thr_id, "curvehash: refusing to mine after a failed differential");
                 proper_exit(EXIT_CODE_SW_INIT_ERROR);
+                return -1;
             }
         }
     }

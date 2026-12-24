@@ -795,6 +795,7 @@ extern "C" int scanhash_yespower(int thr_id, struct work *work, uint32_t max_non
 	if (!yespower_params_for(opt_algo, &params)) {
 		applog(LOG_ERR, "yespower: algo %d is not a yespower variant", opt_algo);
 		proper_exit(EXIT_CODE_USAGE);   /* permanent */
+		return -1;
 	}
 
 	/* Reject what the reference rejects: N a power of two in [256, 512K], r in
@@ -804,10 +805,12 @@ extern "C" int scanhash_yespower(int thr_id, struct work *work, uint32_t max_non
 		applog(LOG_ERR, "yespower: N=%u invalid (need a power of two in [256, 524288])",
 		       params.N);
 		proper_exit(EXIT_CODE_USAGE);   /* permanent: the next call would fail identically */
+		return -1;
 	}
 	if (params.r < 8 || params.r > 32) {
 		applog(LOG_ERR, "yespower: r=%u invalid (need 8..32)", params.r);
 		proper_exit(EXIT_CODE_USAGE);   /* permanent */
+		return -1;
 	}
 
 	/* only r = 8, 16, 32 have a kernel */
@@ -815,6 +818,7 @@ extern "C" int scanhash_yespower(int thr_id, struct work *work, uint32_t max_non
 		applog(LOG_ERR, "yespower: r=%u has no GPU kernel (only 8, 16 and 32 are built)",
 		       params.r);
 		proper_exit(EXIT_CODE_USAGE);   /* permanent */
+		return -1;
 	}
 
 	if (!announced) {
@@ -883,6 +887,7 @@ extern "C" int scanhash_yespower(int thr_id, struct work *work, uint32_t max_non
 			applog(LOG_ERR, "yespower: could not raise the dynamic shared limit to %u B",
 			       shneed);
 			proper_exit(EXIT_CODE_CUDA_ERROR);   /* permanent */
+			return -1;
 		}
 
 		const size_t bw      = 32u * (size_t) params.r;
@@ -914,6 +919,7 @@ extern "C" int scanhash_yespower(int thr_id, struct work *work, uint32_t max_non
 				       device_map[thr_id], (double) per_inst / (1024.0 * 1024.0),
 				       cuda_available_memory(thr_id));
 				proper_exit(EXIT_CODE_CUDA_ERROR);
+				return -1;
 			}
 			if (yp_instances[dev] < want)
 				applog(LOG_WARNING, "yespower: GPU #%d VRAM caps this at %u instances "
@@ -933,6 +939,7 @@ extern "C" int scanhash_yespower(int thr_id, struct work *work, uint32_t max_non
 			applog(LOG_ERR, "yespower: pers is %u bytes, the kernel holds %u",
 			       (uint32_t) params.perslen, (uint32_t) YP_PERS_MAX);
 			proper_exit(EXIT_CODE_USAGE);   /* permanent */
+			return -1;
 		}
 		{
 			uint8_t persbuf[YP_PERS_MAX] = { 0 };

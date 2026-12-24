@@ -383,6 +383,7 @@ extern "C" int scanhash_verus(int thr_id, struct work *work, uint32_t max_nonce,
 			applog(LOG_ERR, "verus: this CPU lacks AES-NI/PCLMULQDQ/SSSE3, which the "
 			       "job prologue and the share re-verify need");
 			proper_exit(EXIT_CODE_SW_INIT_ERROR);
+			return -1;
 		}
 		CUDA_CALL_OR_RET_X(cudaSetDevice(dev), -1);
 		vr_shape(dev, &vr_tpb[dev], &vr_blocks[dev], &vr_smem[dev]);
@@ -393,6 +394,7 @@ extern "C" int scanhash_verus(int thr_id, struct work *work, uint32_t max_nonce,
 			applog(LOG_ERR, "verus: GPU #%d cannot give %u B of shared memory per block",
 			       dev, (unsigned) vr_smem[dev]);
 			proper_exit(EXIT_CODE_CUDA_ERROR);
+			return -1;
 		}
 		uint32_t T0[256];
 		vp_build_t0(T0);

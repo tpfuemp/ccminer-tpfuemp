@@ -532,6 +532,7 @@ static int scanhash_argon2d( int thr_id, struct work *work, uint32_t max_nonce, 
         if (v->type == ARGON2_ID && !argon2id_ok) {
             applog(LOG_ERR, "argon2id1024: refusing to start after a failed self-test");
             proper_exit(EXIT_CODE_SW_INIT_ERROR);
+            return -1;
         }
 
         ar_set_throughput(thr_id, v);

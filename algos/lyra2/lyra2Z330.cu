@@ -155,6 +155,7 @@ extern "C" int scanhash_lyra2z330(int thr_id, struct work* work, uint32_t max_no
 			gpulog(LOG_ERR, thr_id, "lyra2z330: needs %.0f MB of free VRAM per hash, only %.0f MB free",
 				(double)matrix_sz / (1024.0 * 1024.0), (double)free_mem / (1024.0 * 1024.0));
 			proper_exit(EXIT_CODE_CUDA_ERROR);
+			return -1;
 		}
 
 		uint32_t throughput = cuda_default_throughput(thr_id, cap);
@@ -179,6 +180,7 @@ extern "C" int scanhash_lyra2z330(int thr_id, struct work* work, uint32_t max_no
 		if (h_matrix[thr_id] == NULL) {
 			gpulog(LOG_ERR, thr_id, "lyra2z330: cannot allocate the host verifier matrix");
 			proper_exit(EXIT_CODE_SW_INIT_ERROR);
+			return -1;
 		}
 
 		init[thr_id] = true;

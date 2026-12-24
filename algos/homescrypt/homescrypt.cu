@@ -830,6 +830,7 @@ extern "C" int scanhash_homescrypt(int thr_id, struct work *work, uint32_t max_n
 			applog(LOG_ERR, "homescrypt: GPU #%d needs 16 MB per instance and fits only %u "
 			       "(need %u)", device_map[thr_id], fit, HS_ST_BATCH);
 			proper_exit(EXIT_CODE_CUDA_ERROR);
+			return -1;
 		}
 		/* one fused block per SM */
 		hs_hpb[dev] = (hs_instances[dev] + device_mpcount[dev] - 1) / device_mpcount[dev];

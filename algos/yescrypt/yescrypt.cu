@@ -76,6 +76,7 @@ int scanhash_yescrypt_base(int thr_id, struct work* work, uint32_t max_nonce, un
 		gpulog(LOG_ERR, thr_id, "yescrypt key is %u bytes, at most %d are supported",
 		       (unsigned)key_len, YESCRYPT_KEY_MAX);
 		proper_exit(EXIT_CODE_USAGE);
+		return -1;
 	}
 
 	int dev_id = device_map[thr_id];
@@ -138,6 +139,7 @@ int scanhash_yescrypt_base(int thr_id, struct work* work, uint32_t max_nonce, un
 //			mining_has_stopped[thr_id] = true;
 //			cudaStreamDestroy(gpustream[thr_id]);
 			proper_exit(2);
+			return -1;
 		}
 
 		size_t hash1_sz = 2 * 16 * r * p * sizeof(uint32_t);	// B

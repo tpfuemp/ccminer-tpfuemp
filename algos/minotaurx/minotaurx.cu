@@ -347,6 +347,7 @@ extern "C" int scanhash_minotaurx(int thr_id, struct work *work, uint32_t max_no
 			        cudaFuncAttributeMaxDynamicSharedMemorySize, shneed) != cudaSuccess) {
 				applog(LOG_ERR, "minotaurx: could not raise the dynamic shared limit to %u B", shneed);
 				proper_exit(EXIT_CODE_CUDA_ERROR);
+				return -1;
 			}
 			mx_instances[dev] = (uint32_t) device_mpcount[dev];
 		} else {
@@ -359,6 +360,7 @@ extern "C" int scanhash_minotaurx(int thr_id, struct work *work, uint32_t max_no
 				       device_map[thr_id], (double) per_inst / (1024.0 * 1024.0),
 				       cuda_available_memory(thr_id));
 				proper_exit(EXIT_CODE_CUDA_ERROR);
+				return -1;
 			}
 			if (mx_instances[dev] < want)
 				applog(LOG_WARNING, "minotaurx: GPU #%d VRAM caps this at %u instances "

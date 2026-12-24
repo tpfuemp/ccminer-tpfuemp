@@ -478,6 +478,7 @@ extern "C" int scanhash_equihash(int thr_id, struct work *work, uint32_t max_non
 			CUDA_LOG_ERROR();
 			gpulog(LOG_ERR, thr_id, "init: %s", e.what());
 			proper_exit(EXIT_CODE_CUDA_ERROR);
+			return -1;
 		}
 	}
 

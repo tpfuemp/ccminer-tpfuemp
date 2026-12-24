@@ -71,6 +71,7 @@ static intensity_tuner_t s_tuner[MAX_GPUS];
 // Load + verify the host datafile exactly once, shared across GPU threads.
 static bool ensure_host_datafile(int thr_id)
 {
+	static bool mismatch = false; // sticky: s_dat stays loaded, so later calls skip the check
 	bool ok = true;
 	pthread_mutex_lock(&s_dat_lock);
 	if (!s_dat) {
@@ -90,10 +91,12 @@ static bool ensure_host_datafile(int thr_id)
 				gpulog(LOG_ERR, thr_id, "Verthash: data file digest MISMATCH -- this is not the"
 				       " canonical Verthash.dat (%zu bytes, mdiv %u). Mining it would produce"
 				       " nothing but rejected shares; refusing to start.", s_dat_size, s_mdiv);
+				mismatch = true;
 				proper_exit(EXIT_CODE_SW_INIT_ERROR);
 			}
 		}
 	}
+	if (mismatch) ok = false;
 	pthread_mutex_unlock(&s_dat_lock);
 	return ok;
 }

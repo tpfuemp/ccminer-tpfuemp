@@ -534,6 +534,7 @@ static void bc3hash_init(int thr_id, uint32_t throughput)
 		if (!bc3hash_window_bases(p, W, nwin, wb)) {
 			gpulog(LOG_ERR, thr_id, "bc3hash: libsecp256k1 could not derive the curve window bases");
 			proper_exit(EXIT_CODE_SW_INIT_ERROR);
+			return;
 		}
 		CUDA_SAFE_CALL(cudaMalloc(&d_curve[thr_id][p], tbytes));
 		CUDA_SAFE_CALL(cudaMemcpy(d_wb, wb, 64 * nwin, cudaMemcpyHostToDevice));
@@ -659,6 +660,7 @@ extern "C" int scanhash_bc3hash(int thr_id, struct work* work, uint32_t max_nonc
 	if (!def_batch[thr_id]) def_batch[thr_id] = bc3_default_batch(thr_id);
 	uint32_t throughput = cuda_default_throughput(thr_id, def_batch[thr_id]);
 	if (!init_done[thr_id]) bc3hash_init(thr_id, throughput);
+	if (!init_done[thr_id]) return -1; /* init failed while the miner is exiting */
 	throughput = min(throughput, max_batch[thr_id]);
 	throughput = min(throughput, max_nonce - first_nonce);
 
@@ -702,6 +704,7 @@ extern "C" int scanhash_bc3hash(int thr_id, struct work* work, uint32_t max_nonc
 			if (!bc3_differential(thr_id, endiandata, pdata[19], fault)) {
 				gpulog(LOG_ERR, thr_id, "bc3hash: refusing to mine after a failed differential");
 				proper_exit(EXIT_CODE_SW_INIT_ERROR);
+				return -1;
 			}
 		}
 	}
